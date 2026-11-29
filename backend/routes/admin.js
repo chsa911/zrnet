@@ -1184,6 +1184,18 @@ COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
       });
 
 
+      // GET /api/admin/barcodes/width-classes
+      // Breitenklassen + Positionsreihenfolge aus utils/barcodeRules.js
+      // (Single Source of Truth). Das Dashboard zeichnet daraus die cm-Linie.
+      router.get("/barcodes/width-classes", (_req, res) => {
+        const { WIDTH_CLASSES, POSITION_ORDER } = require("../utils/barcodeRules");
+        const classes = WIDTH_CLASSES.map((c) => {
+          const positions = [...POSITION_ORDER[c.positionGroup]];
+          return { ...c, positions, prefixes: positions.map((p) => `${p}${c.color}`) };
+        });
+        return res.json({ classes });
+      });
+
       // GET /api/admin/barcodes/occupancy
       router.get("/barcodes/occupancy", async (req, res) => {
         const pool = req.app.get("pgPool");

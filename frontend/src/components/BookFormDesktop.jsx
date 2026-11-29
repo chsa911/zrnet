@@ -1445,17 +1445,21 @@ if (!isEdit && (pages == null || pages < 0)) {
         forceNewEntryRef.current = false;
       }
     } catch (err) {
-      // Server-Schutz: Lagereintrag mit gleicher ISBN vorhanden -> anbieten statt doppelt anlegen
-      if (!isEdit && err?.code === "in_stock_isbn_match") {
+      // Server-Schutz: Lagereintrag mit gleicher ISBN (oder, ohne ISBN, gleicher Seitenzahl)
+      // vorhanden -> anbieten statt doppelt anlegen
+      if (!isEdit && (err?.code === "in_stock_isbn_match" || err?.code === "in_stock_pages_match")) {
+        const byIsbn = err.code === "in_stock_isbn_match";
         const cands = Array.isArray(err?.data?.candidates) ? err.data.candidates : [];
         setExistingMatches((prev) => {
           const ids = new Set(cands.map((c) => c.id));
           return [...cands, ...prev.filter((p) => !ids.has(p.id))];
         });
-        if (cands.length === 1) selectMatch(cands[0]);
+        // Gleiche Seitenzahl allein beweist nichts -> nicht automatisch auswählen, Foto entscheiden lassen
+        const autoSelect = byIsbn && cands.length === 1;
+        if (autoSelect) selectMatch(cands[0]);
         showMsg(
-          `⚠ NICHT gespeichert: ${err?.data?.message || "Zu dieser ISBN gibt es bereits einen Lagereintrag."}` +
-            (cands.length === 1 ? " Der Lagereintrag ist jetzt ausgewählt – bitte erneut speichern." : ""),
+          `⚠ NICHT gespeichert: ${err?.data?.message || "Es gibt bereits einen passenden Lagereintrag."}` +
+            (autoSelect ? " Der Lagereintrag ist jetzt ausgewählt – bitte erneut speichern." : ""),
           "error"
         );
         return;

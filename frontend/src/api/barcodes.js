@@ -47,6 +47,17 @@ export async function getBarcodeOccupancy() {
   return data;
 }
 
+export async function getBarcodeWidthClasses() {
+  const res = await fetch(`${getApiRoot()}/admin/barcodes/width-classes`, {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data;
+}
+
 export async function listBarcodes({ status, q, page = 1, limit = 50 } = {}) {
   const params = new URLSearchParams();
   if (status && String(status).trim() && String(status).toLowerCase() !== "all") {

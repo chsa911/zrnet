@@ -1,0 +1,134 @@
+/* frontend/src/components/BarcodeWidthLine.css */
+.bwl {
+  max-width: 1100px;
+  margin: 0 auto 48px;
+  padding: 0 12px;
+  font-family: inherit;
+}
+.bwl-title {
+  font-size: 28px;
+  font-weight: 900;
+  margin: 24px 0 20px;
+  text-align: center;
+}
+.bwl-error {
+  color: #c00;
+  text-align: center;
+  margin: 16px 0;
+}
+
+/* Linie */
+.bwl-line-wrap { padding: 0 18px; }
+.bwl-line {
+  position: relative;
+  height: 46px;
+  border: 3px solid #000;
+  background: #eee;
+}
+.bwl-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 900;
+  font-size: 20px;
+  border-right: 2px solid #fff;
+  box-sizing: border-box;
+}
+.bwl-seg:last-child { border-right: none; }
+.bwl-arrow { position: absolute; font-size: 12px; opacity: 0.85; }
+.bwl-arrow-l { left: 4px; }
+.bwl-arrow-r { right: 4px; }
+
+.bwl-axis { position: relative; height: 34px; }
+.bwl-tick {
+  position: absolute;
+  top: 0;
+  width: 0;
+  height: 8px;
+  border-left: 1px solid #000;
+}
+.bwl-tick span {
+  position: absolute;
+  top: 10px;
+  transform: translateX(-50%);
+  font-size: 12px;
+  white-space: nowrap;
+  color: #555;
+}
+.bwl-tick-major { height: 14px; border-left-width: 3px; }
+.bwl-tick-major span { top: 16px; font-weight: 800; color: #000; font-size: 13px; }
+.bwl-unit { text-align: right; font-size: 12px; color: #666; margin-top: 4px; }
+
+/* Karten */
+.bwl-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+  margin-top: 28px;
+}
+.bwl-card {
+  border: 2px solid #000;
+  border-top-width: 10px;
+  padding: 10px 12px 12px;
+  background: #fff;
+}
+.bwl-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 16px;
+}
+.bwl-dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+.bwl-range { margin-left: auto; font-weight: 700; font-size: 14px; }
+
+.bwl-series { list-style: none; margin: 0; padding: 0; }
+.bwl-s {
+  display: grid;
+  grid-template-columns: 34px 50px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  font-size: 14px;
+  border-top: 1px solid #eee;
+}
+.bwl-s:first-child { border-top: none; }
+.bwl-s-code { font-weight: 900; font-family: ui-monospace, monospace; }
+.bwl-s-pos { color: #666; font-size: 12px; }
+.bwl-s-bar { height: 8px; background: #eee; position: relative; overflow: hidden; }
+.bwl-s-bar > span { position: absolute; left: 0; top: 0; bottom: 0; }
+.bwl-s-num { font-size: 12px; text-align: right; white-space: nowrap; }
+.bwl-s-tag {
+  grid-column: 1 / -1;
+  justify-self: start;
+  font-size: 11px;
+  font-weight: 800;
+  background: #000;
+  color: #fff;
+  padding: 1px 6px;
+}
+.bwl-s-active .bwl-s-code { text-decoration: underline; text-decoration-thickness: 3px; }
+.bwl-s-full { opacity: 0.55; }
+.bwl-s-full .bwl-s-num { color: #c00; font-weight: 800; }
+.bwl-s-missing { opacity: 0.4; }
+.bwl-warn { margin-top: 8px; color: #c00; font-weight: 800; font-size: 13px; }
+
+/* Spalte "Breite" in der Tabelle des Barcode-Dashboards */
+.simple-barcode-grid .simple-barcode-row {
+  grid-template-columns: 1fr 1fr 1.6fr !important;
+}
+.simple-barcode-grid .simple-barcode-row .barcode-range-cell {
+  font-size: 18px;
+  font-weight: 400;
+  justify-content: flex-start;
+  text-align: left;
+}
+.barcode-range-used { display: inline-flex; align-items: center; gap: 10px; line-height: 1.25; }
+.barcode-range-used small { font-size: 14px; color: #555; }
+.barcode-range-dot { width: 18px; height: 18px; border-radius: 50%; flex: none; }
+.barcode-range-unused { color: #999; font-style: italic; }

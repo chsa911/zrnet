@@ -4,6 +4,7 @@
   const { pickFreeBarcode, heldByActiveBookSql, releaseBookBarcodes } = require("../utils/barcodeHolders");
   const { resolveBarcodeRule, posToBand } = require("../utils/barcodeRules");
   const { closeFailures } = require("../utils/saveFailures");
+  const { resolveCoverUrl } = require("../utils/covers");
   const { isbnVariants } = require("../services/isbnSources");
   const { applyBookKeywords, loadBookKeywords, loadKeywordsForBooks } = require("../routes/keywords");
   // Add this near your other variable definitions
@@ -2278,7 +2279,11 @@ return res.json({
     // vor den Cover-Fotos) wird trotzdem neu angelegt.
     if (assignBarcodeNow && !forceNewEntry) {
       const variants = isbnVariants(isbnInfo.isbn13, isbnInfo.isbn10, isbnInfo.isbn13_raw);
-      if (variants.length) {
+      // Ohne ISBN hat der Lagereintrag beim Hochladen nur die Seitenzahl -> danach suchen.
+      // 0 = Buch ohne Seitenzahlen, das identifiziert nichts.
+      const pagesForMatch = variants.length ? null : normalizeInt(body.pages);
+      const matchByPages = Number.isFinite(pagesForMatch) && pagesForMatch > 0;
+      if (variants.length || matchByPages) {
         let retryOfSaved = false;
         if (requestId) {
           const ex = await pool
@@ -2287,6 +2292,13 @@ return res.json({
           retryOfSaved = ex.rows.length > 0;
         }
         if (!retryOfSaved) {
+          const matchSql = variants.length
+            ? `(
+                regexp_replace(upper(coalesce(b.isbn13, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
+                OR regexp_replace(upper(coalesce(b.isbn10, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
+                OR regexp_replace(upper(coalesce(b.isbn13_raw, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
+              )`
+            : `b.pages = $1::int`;
           const { rows: stockMatches } = await pool.query(
             `
             SELECT b.id::text AS id, b.title_display, b.subtitle_display, b.pages,
@@ -2295,11 +2307,7 @@ return res.json({
             FROM public.books b
             LEFT JOIN public.authors a ON a.id = b.author_id
             WHERE b.reading_status = 'in_stock'
-              AND (
-                regexp_replace(upper(coalesce(b.isbn13, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
-                OR regexp_replace(upper(coalesce(b.isbn10, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
-                OR regexp_replace(upper(coalesce(b.isbn13_raw, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
-              )
+              AND ${matchSql}
               AND NOT EXISTS (
                 SELECT 1 FROM public.barcode_assignments ba
                 WHERE ba.book_id = b.id AND ba.freed_at IS NULL
@@ -2307,19 +2315,27 @@ return res.json({
             ORDER BY b.added_at DESC NULLS LAST
             LIMIT 10
             `,
-            [variants]
+            [variants.length ? variants : pagesForMatch]
           );
-          if (stockMatches.length) {
+          // Bei Seitenzahl-Treffern nur Lagereinträge mit Cover-Foto anbieten:
+          // nur am Foto lässt sich erkennen, ob es wirklich dasselbe Buch ist.
+          const candidates = stockMatches
+            .map((r) => ({ ...r, coverUrl: resolveCoverUrl(r.id) }))
+            .filter((r) => variants.length || r.coverUrl);
+          if (candidates.length) {
+            const n = candidates.length;
+            const message = variants.length
+              ? n === 1
+                ? "Zu dieser ISBN gibt es bereits einen Lagereintrag (mit Cover-Foto). Bitte diesen übernehmen. „Neues Buch anlegen“ nur für ein anderes Exemplar ohne Lagereintrag, z. B. aus der Zeit vor den Cover-Fotos."
+                : `Zu dieser ISBN gibt es ${n} Lagereinträge – jedes Exemplar hat sein eigenes Cover-Foto. Bitte anhand des Fotos den richtigen übernehmen. „Neues Buch anlegen“ nur für ein Exemplar ohne Lagereintrag.`
+              : `Es gibt ${n === 1 ? "einen Lagereintrag" : `${n} Lagereinträge`} mit ${pagesForMatch} Seiten und Cover-Foto. Ist es dasselbe Buch, bitte anhand des Fotos übernehmen – dann bekommt es das Cover. Sonst „Neues Buch anlegen“.`;
             return res.status(409).json({
-              error: "in_stock_isbn_match",
-              message:
-                stockMatches.length === 1
-                  ? "Zu dieser ISBN gibt es bereits einen Lagereintrag (mit Cover-Foto). Bitte diesen übernehmen. „Neues Buch anlegen“ nur für ein anderes Exemplar ohne Lagereintrag, z. B. aus der Zeit vor den Cover-Fotos."
-                  : `Zu dieser ISBN gibt es ${stockMatches.length} Lagereinträge – jedes Exemplar hat sein eigenes Cover-Foto. Bitte anhand des Fotos den richtigen übernehmen. „Neues Buch anlegen“ nur für ein Exemplar ohne Lagereintrag.`,
-              candidates: stockMatches.map((r) => ({
+              error: variants.length ? "in_stock_isbn_match" : "in_stock_pages_match",
+              message,
+              candidates: candidates.map((r) => ({
                 ...r,
-                match_reason: "isbn",
-                coverUrl: `/uploads/covers/normalized/${r.id}.jpg`,
+                match_reason: variants.length ? "isbn" : "pages_exact",
+                coverUrl: r.coverUrl || `/uploads/covers/normalized/${r.id}.jpg`,
               })),
             });
           }
