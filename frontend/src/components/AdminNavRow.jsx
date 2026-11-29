@@ -135,6 +135,14 @@ export default function AdminNavRow({ style }) {
       </Link>
 
       <Link
+        to="/admin/wishlist"
+        className="zr-btn2 zr-btn2--ghost"
+        style={baseBtn(pathname === "/admin/wishlist")}
+      >
+        ⭐ Wunschliste
+      </Link>
+
+      <Link
         to="/admin/genre-share"
         className="zr-btn2 zr-btn2--ghost"
         style={baseBtn(pathname === "/admin/genre-share")}

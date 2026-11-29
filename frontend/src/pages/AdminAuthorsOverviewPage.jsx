@@ -54,6 +54,30 @@
       { key: "on_hand", label: "On hand" },
     ];
 
+    const ADDED_WITHIN_OPTIONS = [
+      { value: "", label: "Any time" },
+      { value: "1", label: "Last 24 hours" },
+      { value: "7", label: "Last 7 days" },
+      { value: "30", label: "Last 30 days" },
+      { value: "90", label: "Last 90 days" },
+      { value: "365", label: "Last 12 months" },
+    ];
+
+    function toMs(v) {
+      const t = Date.parse(v || "");
+      return Number.isFinite(t) ? t : 0;
+    }
+
+    const DATE_BASIS_OPTIONS = [
+      { value: "first_book", label: "First book received" },
+      { value: "created", label: "Created in system" },
+    ];
+
+    function formatAdded(ms) {
+      if (!ms) return "";
+      return new Date(ms).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+    }
+
     const EMPTY_COUNT_FILTERS = Object.fromEntries(
       COUNT_FILTER_FIELDS.map((field) => [field.key, { op: ">=", value: "" }])
     );
@@ -65,6 +89,9 @@
       const [sort, setSort] = useState("total_desc");
       const [q, setQ] = useState("");
       const [showFilters, setShowFilters] = useState(false);
+      const [addedWithin, setAddedWithin] = useState("");
+      const [onlyGenuinelyNew, setOnlyGenuinelyNew] = useState(false);
+      const [dateBasis, setDateBasis] = useState("first_book");
       const [countFilters, setCountFilters] = useState(EMPTY_COUNT_FILTERS);
       const acRef = useRef(null);
 
@@ -111,8 +138,9 @@
           _completed: num(r.completed ?? r.finished),
           _abandoned: num(r.not_match ?? r.not_a_match ?? r.abandoned),
           _on_hand: num(r.on_hand),
+          _created: dateBasis === "created" ? toMs(r.created_at) : toMs(r.first_book_at),
         }));
-      }, [rows]);
+      }, [rows, dateBasis]);
 
       const activeCountFilters = useMemo(() => {
         return COUNT_FILTER_FIELDS
@@ -122,6 +150,8 @@
 
       const filteredRows = useMemo(() => {
         const needle = String(q || "").toLowerCase().trim();
+        const days = Number(addedWithin);
+        const addedSince = addedWithin && Number.isFinite(days) ? Date.now() - days * 86400000 : 0;
 
         return preparedRows.filter((r) => {
           const matchesSearch =
@@ -139,9 +169,12 @@
             passesCountFilter(r._abandoned, countFilters.abandoned) &&
             passesCountFilter(r._on_hand, countFilters.on_hand);
 
-          return matchesSearch && matchesCounts;
+          const matchesAdded = !addedSince || r._created >= addedSince;
+          const matchesNew = !onlyGenuinelyNew || !r.variant_of_id;
+
+          return matchesSearch && matchesCounts && matchesAdded && matchesNew;
         });
-      }, [preparedRows, q, countFilters]);
+      }, [preparedRows, q, countFilters, addedWithin, onlyGenuinelyNew]);
 
       const sortedRows = useMemo(() => {
         return filteredRows.slice().sort((a, b) => {
@@ -163,6 +196,9 @@
           if (sort === "on_hand_desc") return b._on_hand - a._on_hand || an.localeCompare(bn);
           if (sort === "on_hand_asc") return a._on_hand - b._on_hand || an.localeCompare(bn);
 
+          if (sort === "added_desc") return b._created - a._created || an.localeCompare(bn);
+          if (sort === "added_asc") return a._created - b._created || an.localeCompare(bn);
+
           if (sort === "total_asc") return a._total - b._total || an.localeCompare(bn);
 
           return b._total - a._total || an.localeCompare(bn);
@@ -177,6 +213,7 @@
           completed: ["completed_desc", "completed_asc"],
           abandoned: ["abandoned_desc", "abandoned_asc"],
           on_hand: ["on_hand_desc", "on_hand_asc"],
+          added: ["added_desc", "added_asc"],
         };
 
         const [descOrAsc, opposite] = map[column];
@@ -223,6 +260,64 @@
                 }}
               />
             </label>
+
+            <label style={{ display: "grid", gap: 6, fontWeight: 800 }}>
+              Within
+              <select
+                value={addedWithin}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setAddedWithin(v);
+                  if (v) setSort("added_desc");
+                }}
+                style={{ padding: "8px 10px", border: "3px solid #555", font: "inherit", background: "#fff" }}
+              >
+                {ADDED_WITHIN_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </label>
+
+            <label style={{ display: "grid", gap: 6, fontWeight: 800 }}>
+              Date
+              <select
+                value={dateBasis}
+                onChange={(e) => setDateBasis(e.target.value)}
+                style={{ padding: "8px 10px", border: "3px solid #555", font: "inherit", background: "#fff" }}
+              >
+                {DATE_BASIS_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </label>
+
+            <label
+              title="Hides entries that are only a spelling variant of an author who already existed (e.g. Roßmann / Rossmann)"
+              style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 800, paddingBottom: 9, cursor: "pointer" }}
+            >
+              <input
+                type="checkbox"
+                checked={onlyGenuinelyNew}
+                onChange={(e) => setOnlyGenuinelyNew(e.target.checked)}
+                style={{ width: 18, height: 18 }}
+              />
+              Only genuinely new
+            </label>
+
+            <button
+              type="button"
+              onClick={() => toggleSort("added")}
+              title="Sort by date added"
+              style={{
+                padding: "9px 14px",
+                border: "3px solid #555",
+                background: sort.startsWith("added_") ? "#eee" : "#fff",
+                fontWeight: 900,
+                cursor: "pointer",
+              }}
+            >
+              Newest {arrow("added")}
+            </button>
 
             <button
               type="button"
@@ -391,8 +486,29 @@
 
               return (
                 <div className="authors-row" key={key}>
-                  <Link className="authors-cell authors-name" to={authorAdminUrl(r.id)} title={name}>
+                  <Link
+                    className="authors-cell authors-name"
+                    to={authorAdminUrl(r.id)}
+                    title={[
+                      name,
+                      r.first_book_at ? `first book ${formatAdded(toMs(r.first_book_at))}` : "",
+                      r.created_at ? `created ${formatAdded(toMs(r.created_at))}` : "",
+                    ].filter(Boolean).join(" – ")}
+                  >
                     {name}
+                    {(addedWithin || sort.startsWith("added_")) && r._created ? (
+                      <small style={{ marginLeft: 8, fontWeight: 700, opacity: 0.6 }}>
+                        {formatAdded(r._created)}
+                      </small>
+                    ) : null}
+                    {r.variant_of_id && (addedWithin || sort.startsWith("added_")) ? (
+                      <small
+                        style={{ marginLeft: 8, fontWeight: 700, color: "#a35a00" }}
+                        title="Probably the same person as an older author – candidate for merging"
+                      >
+                        variant of {r.variant_of_name || "older author"}
+                      </small>
+                    ) : null}
                   </Link>
 
                   <Link className="authors-cell authors-number" to={authorTopBooksUrl(r.id)} title="Top books">

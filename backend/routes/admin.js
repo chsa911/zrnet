@@ -117,12 +117,36 @@
 
       // GET /api/a dmin/authors/overview
       // GET /api/admin/authors/overview
+      // SQL-Ausdruck: Namen vergleichbar machen (klein, ä->ae, ß->ss, Akzente weg, nur a-z)
+      const normSql = (expr) => `regexp_replace(translate(replace(replace(replace(replace(lower(coalesce(${expr}, '')),
+        'ä','ae'),'ö','oe'),'ü','ue'),'ß','ss'),
+        'áàâãåéèêëíìîïóòôõøúùûýÿçñčšžćłńśźżőű', 'aaaaaeeeeiiiiooooouuuyycncszclnszzou'), '[^a-z]', '', 'g')`;
+
       router.get("/authors/overview", async (req, res) => {
         const pool = req.app.get("pgPool");
         if (!pool) return res.status(500).json({ error: "pgPool missing" });
 
         try {
           const r = await pool.query(`
+  WITH k AS (
+    SELECT a.id, a.created_at,
+           ${normSql("a.name_display")} AS nd,
+           ${normSql("a.first_name")} AS fn,
+           ${normSql("regexp_replace(coalesce(a.last_name, ''), '^(von|van|de|der|den|du|la|le|di|da|zu|vom|v\\.)\\s+', '', 'i')")} AS ln
+    FROM public.authors a
+  ),
+  -- Schreibvarianten: ein ÄLTERER Autor hat nach Normalisierung denselben Namen
+  -- (Groß/klein, Umlaute, ß/ss, Akzente, Bindestriche, "von" usw. egal)
+  variant AS (
+    SELECT DISTINCT ON (n.id) n.id, o.id AS variant_of_id
+    FROM k n
+    JOIN k o ON o.id <> n.id AND o.created_at < n.created_at
+     AND (
+       (n.nd <> '' AND o.nd = n.nd)
+       OR (n.fn <> '' AND n.ln <> '' AND o.fn = n.fn AND o.ln = n.ln)
+     )
+    ORDER BY n.id, o.created_at
+  )
   SELECT
     a.id::text AS id,
     NULLIF(btrim(a.last_name), '') AS last_name,
@@ -130,6 +154,11 @@
     NULLIF(btrim(a.name_display), '') AS name_display,
     NULLIF(btrim(a.name_display), '') AS author,
     NULLIF(btrim(a.namenszusatz), '') AS namenszusatz,
+    a.created_at,
+    -- erstes Buch, das wirklich da ist (Wunschliste zählt nicht)
+    MIN(b.added_at) FILTER (WHERE b.reading_status <> 'wishlist') AS first_book_at,
+    v.variant_of_id::text AS variant_of_id,
+    NULLIF(btrim(vo.name_display), '') AS variant_of_name,
 
     COUNT(b.id) FILTER (WHERE b.reading_status = 'finished')::int AS completed,
 
@@ -141,14 +170,15 @@
       WHERE COALESCE(b.reading_status, 'in_stock')
       IN ('in_progress', 'in_stock')
     )::int AS on_hand,
-COUNT(b.id)::int AS total,
+    COUNT(b.id)::int AS total,
 
-COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
+    COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
   FROM public.authors a
 
   LEFT JOIN public.books b
     ON b.author_id = a.id
-
+  LEFT JOIN variant v ON v.id = a.id
+  LEFT JOIN public.authors vo ON vo.id = v.variant_of_id
 
   WHERE a.name_display IS NOT NULL
     AND btrim(a.name_display) <> ''
@@ -164,8 +194,10 @@ COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
     a.last_name,
     a.first_name,
     a.name_display,
-    a.namenszusatz
-    
+    a.namenszusatz,
+    a.created_at,
+    v.variant_of_id,
+    vo.name_display
 
   ORDER BY
     LOWER(NULLIF(btrim(a.last_name), '')) ASC NULLS LAST,
@@ -542,18 +574,20 @@ COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
           // title_and_author=1: one combined condition (title AND author),
           // instead of OR-ing them, so "same book" matches are precise.
           const titleAndAuthor = ["1", "true"].includes(String(req.query.title_and_author || "").toLowerCase());
+          let titleAuthorSql = null;
           const authorAny = authorDisplay || authorLast;
           if (titleAndAuthor && (titleDisplay || titleKeyword) && authorAny) {
             params.push(`%${titleDisplay || titleKeyword}%`);
             const pt = `$${params.length}`;
             params.push(`%${authorAny}%`);
             const pa = `$${params.length}`;
-            matches.push(`(
+            titleAuthorSql = `(
               (b.title_display ILIKE ${pt} OR b.title_keyword ILIKE ${pt}
                OR concat_ws(' ', b.title_display, b.subtitle_display) ILIKE ${pt})
               AND (a.last_name ILIKE ${pa} OR a.name_display ILIKE ${pa}
                OR concat_ws(' ', a.first_name, a.last_name) ILIKE ${pa})
-            )`);
+            )`;
+            matches.push(titleAuthorSql);
           }
 
           for (const value of (titleAndAuthor ? [] : [titleDisplay, subtitleDisplay, titleKeyword])) {
@@ -613,6 +647,7 @@ COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
               b.id::text AS id,
               b.added_at,
               b.registered_at,
+              to_jsonb(b) ->> 'wishlisted_at' AS wishlisted_at,
               b.reading_status,
               b.pages,
               b.width,
@@ -646,8 +681,9 @@ COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
             FROM public.books b
             LEFT JOIN public.authors a ON a.id = b.author_id
             LEFT JOIN public.publishers p ON p.id = b.publisher_id
-          WHERE b.reading_status = 'in_stock'
-            AND NOT EXISTS (
+          -- Lagereinträge UND Wunschlisten-Einträge: kommt ein gewünschtes Buch an,
+          -- wird der Wunsch übernommen statt ein zweites Buch anzulegen.
+          WHERE NOT EXISTS (
               SELECT 1 FROM public.barcode_assignments ba
               WHERE ba.book_id = b.id AND ba.freed_at IS NULL
             )
@@ -666,10 +702,19 @@ COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
             -- every in_stock book within the pages window, without
             -- exception -- any deduping/resurfacing decision belongs to the
             -- human reviewing the results, not a silent filter here.
-            AND (${matches.join(" OR ")})
+            AND (
+              (b.reading_status IN ('in_stock', 'wishlist') AND (${matches.join(" OR ")}))
+              -- gelesene / abgebrochene / verlorene Bücher nur bei sicherem Treffer
+              -- (gleiche ISBN oder Titel + Autor): im Formular als Vorlage für einen
+              -- neuen Eintrag; sie selbst werden nie verändert
+              OR (b.reading_status IN ('finished', 'abandoned', 'lost')
+                  AND (${[isbnList.length ? isbnMatchSql : null, titleAuthorSql].filter(Boolean).join(" OR ") || "false"}))
+            )
             -- genaueste Treffer zuerst, damit ein älterer Lagereintrag mit gleicher
             -- ISBN/Seitenzahl nicht hinter neueren "ähnlichen" Büchern verschwindet
-            ORDER BY isbn_match DESC, page_diff ASC NULLS LAST,
+            ORDER BY isbn_match DESC,
+                     (b.reading_status IN ('finished', 'abandoned', 'lost')) ASC, -- Vorlagen nach Lager/Wunschliste
+                     page_diff ASC NULLS LAST,
                      b.registered_at DESC NULLS LAST, b.added_at DESC NULLS LAST
             LIMIT 30
           `;
@@ -869,7 +914,8 @@ COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
             // zählt auch, wenn das Buch danach noch registriert wurde
             one("uploaded", UPLOAD_SQL),
             // Wishlist = eigene Kategorie (kein physisches Exemplar, zählt nicht als Upload)
-            one("wishlist", countToday("added_at", "AND b.reading_status::text = 'wishlist'")),
+            // Zeitpunkt = wishlisted_at (V20261129_02); added_at gilt nur für physische Bücher
+            one("wishlist", countToday("wishlisted_at", "AND b.reading_status::text = 'wishlist'")),
             one("enriched", countToday("enriched_at")),
             one("registered", countToday("registered_at",
               "AND EXISTS (SELECT 1 FROM public.barcode_assignments ba WHERE ba.book_id = b.id)")),
@@ -959,6 +1005,79 @@ COUNT(b.id) FILTER (WHERE b.top_book = true)::int AS top_books
         } catch (e) {
           console.error("stock/history:", e?.message || e);
           return res.status(500).json({ error: "stock_history_failed" });
+        }
+      });
+
+      /* -------------------- wishlist (Wunschliste) -------------------- */
+
+      // GET /api/admin/wishlist
+      //   items:   alle Bücher mit reading_status = 'wishlist'
+      //            seit = wishlisted_at (V20261129_02), vorher added_at
+      //            vorhanden = es gibt schon ein physisches Exemplar mit gleicher ISBN
+      //                        (Status dieses Exemplars, sonst null)
+      //   arrived: von der Wunschliste angekommen (wishlisted_at gesetzt,
+      //            Status nicht mehr wishlist), letzte 365 Tage
+      //   summary: Anzahl gesamt / diesen Monat dazu / diesen Monat angekommen
+      router.get("/wishlist", async (req, res) => {
+        const pool = req.app.get("pgPool");
+        if (!pool) return res.status(500).json({ error: "pgPool missing" });
+
+        // to_jsonb(b)->>'wishlisted_at': funktioniert auch, bevor die Spalte existiert
+        const SEIT = `COALESCE((to_jsonb(b)->>'wishlisted_at')::timestamptz, b.added_at)`;
+        const ISBN = `NULLIF(regexp_replace(upper(COALESCE(b.isbn13, b.isbn13_raw, '')), '[^0-9X]', '', 'g'), '')`;
+
+        try {
+          const items = await pool.query(`
+            SELECT b.id, b.title_display, b.subtitle_display,
+                   a.name_display AS author,
+                   p.name_display AS publisher,
+                   b.isbn13, b.pages, b.purchase_url, b.comment,
+                   ${SEIT} AS seit,
+                   (SELECT o.reading_status
+                      FROM public.books o
+                     WHERE o.id <> b.id
+                       AND o.reading_status::text <> 'wishlist'
+                       AND ${ISBN} IS NOT NULL
+                       AND NULLIF(regexp_replace(upper(COALESCE(o.isbn13, o.isbn13_raw, '')), '[^0-9X]', '', 'g'), '') = ${ISBN}
+                     ORDER BY o.added_at DESC NULLS LAST
+                     LIMIT 1) AS vorhanden
+            FROM public.books b
+            LEFT JOIN public.authors a ON a.id = b.author_id
+            LEFT JOIN public.publishers p ON p.id = b.publisher_id
+            WHERE b.reading_status::text = 'wishlist'
+            ORDER BY seit DESC NULLS LAST
+          `);
+
+          const arrived = await pool.query(`
+            SELECT b.id, b.title_display, a.name_display AS author, b.reading_status,
+                   (to_jsonb(b)->>'wishlisted_at')::timestamptz AS seit,
+                   b.added_at AS angekommen
+            FROM public.books b
+            LEFT JOIN public.authors a ON a.id = b.author_id
+            WHERE b.reading_status::text <> 'wishlist'
+              AND to_jsonb(b)->>'wishlisted_at' IS NOT NULL
+              AND b.added_at >= now() - interval '365 days'
+            ORDER BY b.added_at DESC
+          `);
+
+          const monthStart = new Date();
+          monthStart.setDate(1);
+          monthStart.setHours(0, 0, 0, 0);
+          const inMonth = (d) => d && new Date(d) >= monthStart;
+
+          return res.json({
+            items: items.rows,
+            arrived: arrived.rows,
+            summary: {
+              total: items.rowCount,
+              added_month: items.rows.filter((r) => inMonth(r.seit)).length,
+              arrived_month: arrived.rows.filter((r) => inMonth(r.angekommen)).length,
+              already_owned: items.rows.filter((r) => r.vorhanden).length,
+            },
+          });
+        } catch (e) {
+          console.error("wishlist:", e?.message || e);
+          return res.status(500).json({ error: "wishlist_failed", detail: String(e?.message || e) });
         }
       });
 

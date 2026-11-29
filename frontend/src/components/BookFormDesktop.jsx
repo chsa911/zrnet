@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   autocomplete,
   findDraft,
+  getBook,
   lookupIsbn,
   registerBook,
   registerExistingBook,
@@ -22,6 +23,10 @@ import {
 } from "../utils/saveFeedback";
 
 const API_ROOT = import.meta.env.VITE_API_ROOT || "";
+
+// Abgeschlossene Bücher: in der Trefferliste nur als Vorlage für einen neuen Eintrag
+const TEMPLATE_STATUSES = new Set(["finished", "abandoned", "lost"]);
+const TEMPLATE_STATUS_LABEL = { finished: "gelesen", abandoned: "abgebrochen", lost: "verloren" };
 
 // Sprache des Exemplars (books.language) – Backend erwartet ISO-Code wie "de" oder "pt-br"
 const LANGUAGE_OPTIONS = [
@@ -494,6 +499,7 @@ export default function BookFormDesktop({
   showUnknownFields = false,
   excludeUnknownKeys = [],
   extraPayload = null, // merged into the create payload (e.g. followup_attempt_ids)
+  onUseTemplate = null, // abgeschlossenes Buch als Vorlage für einen NEUEN Eintrag (RegisterPage)
 }) {
   const isEdit = mode === "edit";
   const msgRef = useRef(null);
@@ -981,6 +987,17 @@ export default function BookFormDesktop({
   // Lagereintrag übernehmen: Auswahl merken und seine Daten ins Formular holen
   function selectMatch(m) {
     if (!m?.id) return;
+    // gelesen / abgebrochen / verloren: nicht übernehmen (endgültig), sondern als
+    // Vorlage für einen neuen Eintrag mit allen Daten öffnen
+    if (TEMPLATE_STATUSES.has(m.reading_status)) {
+      if (!onUseTemplate) return;
+      setBusy(true);
+      getBook(m.id)
+        .then((full) => onUseTemplate(full && typeof full === "object" ? full : m))
+        .catch((e) => showMsg(`Vorlage konnte nicht geladen werden: ${e?.message || e}`, "error"))
+        .finally(() => setBusy(false));
+      return;
+    }
     matchJustSelectedRef.current = true;
     forceNewEntryRef.current = false;
     setExistingMatch(m);
@@ -1008,12 +1025,17 @@ export default function BookFormDesktop({
   useEffect(() => {
     if (isEdit || existingMatch?.id) return;
     const byIsbn = existingMatches.filter(
-      (m) => m?.match_reason === "isbn" && !dismissedIsbnMatchesRef.current.has(m.id)
+      (m) =>
+        m?.match_reason === "isbn" &&
+        !TEMPLATE_STATUSES.has(m.reading_status) &&
+        !dismissedIsbnMatchesRef.current.has(m.id)
     );
     if (byIsbn.length !== 1) return;
     selectMatch(byIsbn[0]);
     showMsg(
-      "Lagereintrag mit gleicher ISBN gefunden und ausgewählt ✔ – bitte am Cover-Foto prüfen. Ist es ein anderes Exemplar ohne Lagereintrag, „Neues Buch anlegen“ wählen.",
+      byIsbn[0].reading_status === "wishlist"
+        ? "Dieses Buch steht auf deiner Wunschliste und ist ausgewählt ✔ – beim Speichern wird aus dem Wunsch das vorhandene Buch. Ist es ein anderes Buch, „Neues Buch anlegen“ wählen."
+        : "Lagereintrag mit gleicher ISBN gefunden und ausgewählt ✔ – bitte am Cover-Foto prüfen. Ist es ein anderes Exemplar ohne Lagereintrag, „Neues Buch anlegen“ wählen.",
       "info"
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1432,7 +1454,11 @@ if (!isEdit && (pages == null || pages < 0)) {
       if (payload.landscape_ids || payload.time_era_ids || payload.keywords || payload.action_place_fictional || payload.action_city) setPlaceListsTick((n) => n + 1);
       onSuccess?.({ payload, saved });
 
-      let successMsg = payload.draft_id ? "Vorhandenes Buch aktualisiert ✔" : isEdit ? "Gespeichert." : "Gespeichert ✔";
+      let successMsg = payload.draft_id
+        ? existingMatch?.reading_status === "wishlist"
+          ? "Wunschlisten-Buch übernommen – das Buch ist jetzt da ✔"
+          : "Vorhandenes Buch aktualisiert ✔"
+        : isEdit ? "Gespeichert." : "Gespeichert ✔";
       const assignedBarcode = String(saved?.barcode || "").trim();
       if (!isEdit && assignedBarcode) {
         successMsg += ` · Zugewiesener Barcode: ${assignedBarcode}`;
@@ -1454,6 +1480,28 @@ if (!isEdit && (pages == null || pages < 0)) {
     } catch (err) {
       // Server-Schutz: Lagereintrag mit gleicher ISBN (oder, ohne ISBN, gleicher Seitenzahl)
       // vorhanden -> anbieten statt doppelt anlegen
+      // Server: dieses Buch steht auf der Wunschliste -> Eintrag zur Übernahme anbieten
+      if (!isEdit && err?.code === "wishlist_match") {
+        const cands = Array.isArray(err?.data?.candidates) ? err.data.candidates : [];
+        const byIsbn = cands.filter((c) => c.match_reason === "isbn");
+        const byTitle = cands.filter((c) => c.match_reason !== "isbn");
+        setExistingMatches((prev) => {
+          const ids = new Set(byIsbn.map((c) => c.id));
+          return [...byIsbn, ...prev.filter((p) => !ids.has(p.id))];
+        });
+        setTitleAuthorMatches((prev) => {
+          const ids = new Set(byTitle.map((c) => c.id));
+          return [...byTitle, ...prev.filter((p) => !ids.has(p.id))];
+        });
+        const autoSelect = cands.length === 1;
+        if (autoSelect) selectMatch(cands[0]);
+        showMsg(
+          `⚠ NICHT gespeichert: ${err?.data?.message || "Dieses Buch steht auf deiner Wunschliste."}` +
+            (autoSelect ? " Der Wunschlisten-Eintrag ist jetzt ausgewählt – bitte erneut speichern." : ""),
+          "error"
+        );
+        return;
+      }
       if (!isEdit && (err?.code === "in_stock_isbn_match" || err?.code === "in_stock_pages_match")) {
         const byIsbn = err.code === "in_stock_isbn_match";
         const cands = Array.isArray(err?.data?.candidates) ? err.data.candidates : [];
@@ -2074,13 +2122,20 @@ select.bfd-enr-field {
                   <MatchCoverThumb src={m.coverUrl} id={m.id} />
                   <div style={{ padding: "8px 10px", textAlign: "left" }}>
                     <div style={{ fontSize: 10, fontWeight: 900, textTransform: "uppercase", letterSpacing: "0.04em", color: m._matchReason === "isbn" || m._matchReason === "title_author" ? "#1b5e20" : m._matchReason === "pages_exact" ? "#1565c0" : "#888", marginBottom: 2 }}>
-                      {m._matchReason === "isbn"
-                        ? "✔ Gleiche ISBN · auf Lager"
-                        : m._matchReason === "title_author"
-                          ? "Gleicher Titel + Autor · auf Lager"
-                          : m._matchReason === "pages_exact"
-                            ? "Gleiche Seitenzahl"
-                            : "Ähnliche Seitenzahl"}
+                      {(() => {
+                        const where = m.reading_status === "wishlist"
+                          ? "auf Wunschliste"
+                          : TEMPLATE_STATUSES.has(m.reading_status)
+                            ? `${TEMPLATE_STATUS_LABEL[m.reading_status]} · ↻ als Vorlage`
+                            : "auf Lager";
+                        return m._matchReason === "isbn"
+                          ? `✔ Gleiche ISBN · ${where}`
+                          : m._matchReason === "title_author"
+                            ? `Gleicher Titel + Autor · ${where}`
+                            : m._matchReason === "pages_exact"
+                              ? `Gleiche Seitenzahl${m.reading_status === "wishlist" ? " · auf Wunschliste" : ""}`
+                              : `Ähnliche Seitenzahl${m.reading_status === "wishlist" ? " · auf Wunschliste" : ""}`;
+                      })()}
                     </div>
                     <div style={{ fontSize: 13, fontWeight: 900, lineHeight: 1.2 }}>
                       {m.title_display || m.main_title_display || (m.title_keyword ? `Stichwort: ${m.title_keyword}` : "ohne Titel")}

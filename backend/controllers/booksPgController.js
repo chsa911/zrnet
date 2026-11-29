@@ -2172,6 +2172,80 @@ return res.json({
 
   /* --------------------------------- create --------------------------------- */
 
+  /* ------------------------- Wunschliste -> Buch ist da --------------------------
+   * Lifecycle: wishlist (optional) -> in_stock (added_at) -> in_progress (registered_at,
+   * Barcode) -> finished | abandoned | lost (reading_status_updated_at).
+   * Kommt ein gewünschtes Buch an, soll der Wunschlisten-Eintrag übernommen werden
+   * statt einen zweiten Datensatz anzulegen.
+   */
+  async function findWishlistMatches(pool, { isbnInfo, title, author, requestId }) {
+    if (requestId) {
+      const ex = await pool
+        .query(`SELECT 1 FROM public.books WHERE request_id = $1 LIMIT 1`, [requestId])
+        .catch(() => ({ rows: [] }));
+      if (ex.rows.length) return []; // Wiederholung eines schon gespeicherten Uploads
+    }
+    const variants = isbnInfo ? isbnVariants(isbnInfo.isbn13, isbnInfo.isbn10, isbnInfo.isbn13_raw) : [];
+    const t = normalizeStr(title);
+    const a = normalizeStr(author);
+    if (!variants.length && !(t && a)) return [];
+
+    const { rows } = await pool.query(
+      `
+      SELECT b.id::text AS id, b.title_display, b.subtitle_display, b.pages,
+             b.isbn13, b.isbn10, b.isbn13_raw, b.added_at,
+             to_jsonb(b) ->> 'wishlisted_at' AS wishlisted_at,
+             b.reading_status, a.name_display AS author_name_display,
+             (cardinality($1::text[]) > 0 AND (
+               regexp_replace(upper(coalesce(b.isbn13, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
+               OR regexp_replace(upper(coalesce(b.isbn10, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
+               OR regexp_replace(upper(coalesce(b.isbn13_raw, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
+             )) AS isbn_match
+      FROM public.books b
+      LEFT JOIN public.authors a ON a.id = b.author_id
+      WHERE b.reading_status = 'wishlist'
+        AND (
+          (cardinality($1::text[]) > 0 AND (
+            regexp_replace(upper(coalesce(b.isbn13, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
+            OR regexp_replace(upper(coalesce(b.isbn10, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
+            OR regexp_replace(upper(coalesce(b.isbn13_raw, '')), '[^0-9X]', '', 'g') = ANY($1::text[])
+          ))
+          OR (
+            $2::text IS NOT NULL AND $3::text IS NOT NULL
+            AND lower(btrim(b.title_display)) = lower(btrim($2::text))
+            AND (lower(a.name_display) = lower($3::text)
+                 OR lower(a.last_name) = lower($3::text)
+                 OR lower(concat_ws(' ', a.first_name, a.last_name)) = lower($3::text))
+          )
+        )
+      ORDER BY isbn_match DESC, b.added_at DESC
+      LIMIT 10
+      `,
+      [variants, t && a ? t : null, t && a ? a : null]
+    );
+    return rows.map((r) => ({
+      ...r,
+      match_reason: r.isbn_match ? "isbn" : "title_author",
+      coverUrl: resolveCoverUrl(r.id) || `/uploads/covers/normalized/${r.id}.jpg`,
+    }));
+  }
+
+  // Wunschlisten-Eintrag übernehmen: das Buch ist jetzt da (ohne Barcode -> in_stock).
+  // Läuft über updateBook; der DB-Trigger trg_books_wishlist_timestamps setzt
+  // added_at = jetzt und behält wishlisted_at.
+  async function takeOverWishlistBook(req, res, id) {
+    const body = { ...(req.body || {}) };
+    for (const k of [
+      "assign_barcode", "assignBarcode", "draft_id", "draftId", "existing_book_id", "existingBookId",
+      "requestId", "request_id", "force_new_entry", "forceNewEntry", "barcode", "followup_attempt_ids",
+    ]) delete body[k];
+    const requested = normalizeStr(body.reading_status);
+    body.reading_status = requested === "wishlist" ? "wishlist" : "in_stock";
+    req.body = body;
+    req.params = { ...(req.params || {}), id };
+    return updateBook(req, res);
+  }
+
   async function registerBook(req, res) {
     const body = req.body || {};
 
@@ -2338,6 +2412,33 @@ return res.json({
             });
           }
         }
+      }
+    }
+
+    // ---- Wunschliste: kommt hier ein gewünschtes Buch an? -------------------
+    // Gleiche ISBN (oder gleicher Titel + Autor) wie ein Wunschlisten-Eintrag ->
+    // nicht doppelt anlegen, sondern den Eintrag zur Übernahme anbieten.
+    // force_new_entry=true ("Neues Buch anlegen") überspringt die Prüfung.
+    if (status !== "wishlist" && !forceNewEntry) {
+      const wishMatches = await findWishlistMatches(pool, {
+        isbnInfo,
+        title: body.title_display,
+        author: body.name_display ?? body.author_name_display ?? body.author_lastname,
+        requestId,
+      });
+      if (wishMatches.length) {
+        const n = wishMatches.length;
+        const w = wishMatches[0];
+        const since = w.wishlisted_at || w.added_at;
+        const sinceTxt = since ? ` (gewünscht am ${new Date(since).toLocaleDateString("de-DE")})` : "";
+        return res.status(409).json({
+          error: "wishlist_match",
+          message:
+            n === 1
+              ? `Dieses Buch steht auf deiner Wunschliste${sinceTxt}. Bitte übernehmen – dann wird aus dem Wunsch das vorhandene Buch. „Neues Buch anlegen“ nur, wenn es ein anderes Buch ist.`
+              : `Zu diesem Buch gibt es ${n} Wunschlisten-Einträge. Bitte den richtigen übernehmen oder „Neues Buch anlegen“.`,
+          candidates: wishMatches,
+        });
       }
     }
 
@@ -2876,6 +2977,16 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
     if (!UUID_RE.test(id)) return res.status(400).json({ error: "invalid_id" });
 
     const body = req.body || {};
+
+    // Wunschlisten-Eintrag übernehmen, ohne Barcode (Buch kommt ins Lager)
+    {
+      const f = body.assign_barcode ?? body.assignBarcode;
+      const noBarcode = f === false || f === "false" || f === 0 || f === "0";
+      if (noBarcode) {
+        const st = await pool.query(`SELECT reading_status FROM public.books WHERE id = $1::uuid`, [id]);
+        if (st.rows[0]?.reading_status === "wishlist") return takeOverWishlistBook(req, res, id);
+      }
+    }
 
     const requestedBarcode = normalizeStr(body.barcode);
     const widthCm = toNum(body.width_cm);

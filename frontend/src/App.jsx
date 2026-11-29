@@ -49,6 +49,7 @@ const HighlightReceivedPage = lazy(() => import("./pages/HighlightReceivedPage")
 const AdminTitleTranslationsPage = lazy(() => import("./pages/AdminTitleTranslationsPage"));
 const AdminCoversPage = lazy(() => import("./pages/AdminCoversPage"));
 const AdminStockPage = lazy(() => import("./pages/AdminStockPage"));
+const AdminWishlistPage = lazy(() => import("./pages/AdminWishlistPage"));
 const AdminGenreSharePage = lazy(() => import("./pages/AdminGenreSharePage"));
 const AdminWidthsPage = lazy(() => import("./pages/AdminWidthsPage"));
 const AdminDashboardPage = lazy(() => import("./pages/AdminDashboardPage"));
@@ -253,6 +254,7 @@ export default function App() {
 <Route path="admin/title-translations" element={<AdminOnly><AdminTitleTranslationsPage /></AdminOnly>} />
 <Route path="admin/covers" element={<AdminOnly><AdminCoversPage /></AdminOnly>} />
 <Route path="admin/stock" element={<AdminOnly><AdminStockPage /></AdminOnly>} />
+<Route path="admin/wishlist" element={<AdminOnly><AdminWishlistPage /></AdminOnly>} />
 <Route path="admin/genre-share" element={<AdminOnly><AdminGenreSharePage /></AdminOnly>} />
 <Route path="admin/widths" element={<AdminOnly><AdminWidthsPage /></AdminOnly>} />
 <Route path="admin/dashboard" element={<AdminOnly><AdminDashboardPage /></AdminOnly>} />

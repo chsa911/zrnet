@@ -640,6 +640,21 @@ export default function SearchUpdatePage() {
     }
   }
 
+  // Vorhandenes Buch (z. B. gelesen) als Vorlage für einen NEUEN Eintrag:
+  // Registrier-Formular öffnet sich mit allen Daten, dieses Buch bleibt unverändert.
+  async function registerAsNew(b) {
+    const id = idOf(b);
+    if (!id) return alert("Kein Datensatz-ID gefunden.");
+    setUpdatingOn(id, true);
+    try {
+      const full = await getBook(id);
+      navigate("/admin/register", { state: { template: full && typeof full === "object" ? full : b } });
+    } catch (e) {
+      alert(e?.message || "Buchdetails konnten nicht geladen werden.");
+      setUpdatingOn(id, false);
+    }
+  }
+
   // Beim Schließen die Liste neu laden: schon das Öffnen per ✎ setzt
   // reviewed_at, und das zählt zu "Letzte Aktion" -> Buch rückt nach oben.
   function closeEditor() {
@@ -1022,6 +1037,17 @@ export default function SearchUpdatePage() {
                 </div>
                 {editingBook && idOf(editingBook) === idOf(b) ? (
         <div id="edit-book-form" className="su-editor su-editor--inline">
+          <div style={{ display: "flex", justifyContent: "flex-end", margin: "0 0 10px" }}>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => registerAsNew(editingBook)}
+              title="Öffnet das Registrier-Formular mit allen Daten dieses Buchs. Gespeichert wird ein NEUER Eintrag; dieses Buch bleibt unverändert."
+              style={{ padding: "10px 16px", border: "3px solid #1565c0", background: "#eef4fd", color: "#0d3c78", fontWeight: 900, fontSize: 16, cursor: "pointer" }}
+            >
+              ↻ Als neuen Eintrag registrieren
+            </button>
+          </div>
           <BookForm
             mode="edit"
             bookId={idOf(editingBook)}

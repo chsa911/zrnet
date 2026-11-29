@@ -388,6 +388,10 @@ export default function BookFormStagingPwa({
   const [barcodePreview, setBarcodePreview] = useState(null);
   const [barcodePreviewErr, setBarcodePreviewErr] = useState("");
   const explicitSubmitRef = useRef(false);
+  // Wunschliste: Server meldet "dieses Buch steht auf der Wunschliste" (409 wishlist_match)
+  const [wishMatches, setWishMatches] = useState([]);
+  const takeOverIdRef = useRef(null); // gewählter Wunschlisten-Eintrag -> übernehmen
+  const forceNewRef = useRef(false); // "Neues Buch anlegen" -> Prüfung überspringen
   const isbnPhotoInputRef = useRef(null);
   const isbnVideoRef = useRef(null);
   const stopIsbnScannerRef = useRef(() => {});
@@ -759,6 +763,8 @@ export default function BookFormStagingPwa({
     }
 
     if (!isEdit && createReadingStatus) payload.reading_status = createReadingStatus;
+    if (!isEdit && takeOverIdRef.current) payload.draft_id = takeOverIdRef.current;
+    else if (!isEdit && forceNewRef.current) payload.force_new_entry = true;
 
     if ((coverOriginal || coverFile) && ((coverOriginal || coverFile).size ?? 0) < 1024) {
       setMsg("Cover-Foto ist leer. Bitte Foto erneut aufnehmen.", "error");
@@ -783,6 +789,14 @@ export default function BookFormStagingPwa({
         saved = await registerBook(payload);
       }
     } catch (err) {
+      if (!isEdit && err?.code === "wishlist_match") {
+        const cands = Array.isArray(err?.data?.candidates) ? err.data.candidates : [];
+        setWishMatches(cands);
+        setMsg(`⚠ Noch nicht gespeichert: ${err?.data?.message || "Dieses Buch steht auf deiner Wunschliste."}`, "warning");
+        setBusy(false);
+        explicitSubmitRef.current = false;
+        return; // Formular + Foto bleiben, Auswahl unten
+      }
       console.error("[BookFormStagingPwa] save failed", err);
       const base = friendlySaveErrorMessage(err);
       const hint = isNoResponseError(err)
@@ -808,10 +822,14 @@ export default function BookFormStagingPwa({
     }
 
     requestIdRef.current = null;
+    const tookOverWish = !isEdit && !!takeOverIdRef.current;
+    takeOverIdRef.current = null;
+    forceNewRef.current = false;
+    setWishMatches([]);
     onSuccess && onSuccess({ payload, saved });
 
     const barcode = String(saved?.barcode || "").trim();
-    const savedText = (isEdit ? "Gespeichert." : "Gespeichert ✔") + (!isEdit && barcode ? ` · Barcode: ${barcode}` : "");
+    const savedText = (isEdit ? "Gespeichert." : tookOverWish ? "Wunschlisten-Buch übernommen – jetzt im Lager ✔" : "Gespeichert ✔") + (!isEdit && barcode ? ` · Barcode: ${barcode}` : "");
     const label = String(saved?.title_display || payload.title_display || "").trim();
 
     if (coverOriginal || coverFile) {
@@ -902,6 +920,59 @@ export default function BookFormStagingPwa({
           style={{ ...(MSG_STYLES[msgState.kind] || MSG_STYLES.info), whiteSpace: "pre-line" }}
         >
           {msg}
+        </div>
+      ) : null}
+
+      {!isEdit && wishMatches.length ? (
+        <div className="zr-card" style={{ display: "grid", gap: 10, border: "3px solid #a35a00", background: "#fff8ec" }}>
+          <div style={{ fontWeight: 800 }}>Auf deiner Wunschliste:</div>
+          {wishMatches.map((c) => {
+            const since = c.wishlisted_at || c.added_at;
+            return (
+              <div key={c.id} style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                <img
+                  src={c.coverUrl}
+                  alt=""
+                  style={{ width: 56, height: 80, objectFit: "cover", borderRadius: 6, background: "#eee" }}
+                  onError={(e) => { e.currentTarget.style.visibility = "hidden"; }}
+                />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 800 }}>{c.title_display || "ohne Titel"}</div>
+                  {c.author_name_display ? <div style={{ fontSize: 14 }}>{c.author_name_display}</div> : null}
+                  <div style={{ fontSize: 12, opacity: 0.75 }}>
+                    {c.match_reason === "isbn" ? "gleiche ISBN" : "gleicher Titel + Autor"}
+                    {since ? ` · gewünscht am ${new Date(since).toLocaleDateString("de-DE")}` : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="zr-btn2 zr-btn2--primary"
+                  disabled={busy}
+                  onClick={() => {
+                    takeOverIdRef.current = c.id;
+                    forceNewRef.current = false;
+                    explicitSubmitRef.current = true;
+                    onSubmit({ preventDefault() {} });
+                  }}
+                >
+                  Übernehmen
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            className="zr-btn2"
+            disabled={busy}
+            onClick={() => {
+              takeOverIdRef.current = null;
+              forceNewRef.current = true;
+              explicitSubmitRef.current = true;
+              onSubmit({ preventDefault() {} });
+            }}
+          >
+            Ist ein anderes Buch – neu anlegen
+          </button>
         </div>
       ) : null}
 
