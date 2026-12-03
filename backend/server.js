@@ -100,6 +100,12 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
       } catch (e) {
         console.error("[server] warmPublicCache failed to start", e);
       }
+      // Neue Autoren automatisch mit Wikidata abgleichen (nur sichere Treffer)
+      try {
+        require("./jobs/enrichNewAuthors").start({ pool });
+      } catch (e) {
+        console.error("[server] enrichNewAuthors failed to start", e);
+      }
     });
   } catch (err) {
     console.error("❌ Postgres connection error:", err);
