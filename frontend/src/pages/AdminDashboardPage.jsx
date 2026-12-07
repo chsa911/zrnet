@@ -145,6 +145,63 @@ function GenreTable({ rows }) {
   );
 }
 
+// Öffentliche Seite = Snapshot (Besucher fragen nie die Datenbank ab).
+// Hier sieht man den Stand und kann ihn sofort neu erzeugen.
+function PublicSnapshotCard() {
+  const [st, setSt] = useState(null);
+  const [err, setErr] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch(buildUrl("/admin/public-snapshot"), { credentials: "include" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setSt(await res.json());
+      setErr("");
+    } catch (e) {
+      setErr(e?.message || "Laden fehlgeschlagen");
+    }
+  }, []);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const running = !!st?.building?.running;
+  useEffect(() => {
+    if (!running) return undefined;
+    const id = setInterval(refresh, 3000);
+    return () => clearInterval(id);
+  }, [running, refresh]);
+
+  async function rebuild() {
+    setErr("");
+    try {
+      const res = await fetch(buildUrl("/admin/public-snapshot/rebuild"), { method: "POST", credentials: "include" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setSt(await res.json());
+    } catch (e) {
+      setErr(e?.message || "Start fehlgeschlagen");
+    }
+  }
+
+  return (
+    <div className="zr-card" style={{ padding: "12px 16px", marginBottom: 14 }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
+        <h2 style={{ margin: 0 }}>Öffentliche Seite</h2>
+        <button type="button" className="zr-btn2 zr-btn2--ghost" onClick={rebuild} disabled={running}
+          style={{ borderRadius: 999, padding: "4px 12px" }}>
+          {running ? "wird erzeugt…" : "↻ Jetzt veröffentlichen"}
+        </button>
+      </div>
+      <div style={{ fontSize: "0.75em", color: TEXT, marginTop: 6 }}>
+        Besucher sehen nur diesen Stand, nie die Datenbank direkt. Automatisch jede Nacht um 04:30.
+        {st?.builtAt ? <> Letzter Stand: <b>{new Date(st.builtAt).toLocaleString("de-DE")}</b> · {nf.format(st.entries || 0)} Einträge</> : " Noch kein Stand erzeugt."}
+        {running ? <> · läuft ({st.building.phase}, {nf.format(st.building.done || 0)} Abrufe)</> : null}
+        {st?.building?.lastError ? <span style={{ color: "#a00" }}> · Fehler: {st.building.lastError}</span> : null}
+        {err ? <span style={{ color: "#a00" }}> · {err}</span> : null}
+      </div>
+    </div>
+  );
+}
+
 export default function AdminDashboardPage() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -191,6 +248,8 @@ export default function AdminDashboardPage() {
         ) : null}
       </div>
       <p className="zr-lede" style={{ marginTop: 0 }}>Alle Kennzahlen zum Buchbestand auf einen Blick.</p>
+
+      <PublicSnapshotCard />
 
       {err ? <div className="zr-card" style={{ color: "#a00", marginBottom: 12 }}>Fehler: {err}</div> : null}
       {!data && !err ? <div className="zr-card">Lade…</div> : null}

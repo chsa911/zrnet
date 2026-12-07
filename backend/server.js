@@ -94,11 +94,12 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 
     server = app.listen(PORT, "0.0.0.0", () => {
       console.log(`🚀 API listening on http://0.0.0.0:${PORT}`);
-      // Fill the public page caches so crawlers don't keep the database awake
+      // Visitors are served only from the pre-built snapshot (no DB access);
+      // it replaces the old warmPublicCache job (rebuilt nightly + admin button).
       try {
-        require("./jobs/warmPublicCache").start({ pool });
+        require("./utils/publicSnapshot").start({ pool, port: PORT });
       } catch (e) {
-        console.error("[server] warmPublicCache failed to start", e);
+        console.error("[server] publicSnapshot failed to start", e);
       }
       // Neue Autoren automatisch mit Wikidata abgleichen (nur sichere Treffer)
       try {

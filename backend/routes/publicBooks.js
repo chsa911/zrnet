@@ -6,6 +6,7 @@ const router = express.Router();
 const crypto = require("crypto");
 const { resolveCoverUrl, resolveLocaleCover } = require("../utils/covers");
 const { cacheJson } = require("../utils/publicCache");
+const { isAdminRequest } = require("../middleware/adminAuth");
 const { loadBookKeywords } = require("./keywords");
 const {
   normalizeTitleLocale,
@@ -326,6 +327,9 @@ router.get("/", async (req, res) => {
             )
           )`
         );
+      } else if (!isAdminRequest(req)) {
+        // visitors: only exact authors the site links to, no name search
+        where.push("false");
       } else {
         params.push(`%${author}%`);
         const p = `$${params.length}`;

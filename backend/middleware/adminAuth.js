@@ -7,6 +7,14 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(aa, bb);
 }
 
+/** true if the request carries a valid admin_auth cookie (does not respond). */
+function isAdminRequest(req) {
+  const expected = process.env.ADMIN_PASSWORD;
+  if (!expected) return false;
+  const token = req.cookies?.admin_auth;
+  return !!token && safeEqual(token, expected);
+}
+
 function adminAuthRequired(req, res, next) {
   const expected = process.env.ADMIN_PASSWORD;
   if (!expected) return res.status(500).send("ADMIN_PASSWORD not set");
@@ -54,4 +62,4 @@ function adminLogout(req, res) {
   res.json({ ok: true });
 }
 
-module.exports = { adminAuthRequired, adminLogin, adminLogout, mobileSyncTokenOk };
+module.exports = { adminAuthRequired, isAdminRequest, adminLogin, adminLogout, mobileSyncTokenOk };

@@ -9,7 +9,7 @@ const multer = require("multer");
 const sharp = require("sharp");
 
 const { resolveCoverUrl, resolveLocaleCover } = require("./utils/covers");
-const { adminAuthRequired, mobileSyncTokenOk } = require("./middleware/adminAuth");
+const { adminAuthRequired, isAdminRequest, mobileSyncTokenOk } = require("./middleware/adminAuth");
 
 const app = express();
 
@@ -28,7 +28,8 @@ fs.mkdirSync(COVERS_RAW_DIR, { recursive: true });
 fs.mkdirSync(COVERS_NORMALIZED_DIR, { recursive: true });
 
 /* ---------- middleware (before routes) ---------- */
-app.use(morgan("dev"));
+// the snapshot builder makes thousands of requests at night: keep them out of the log
+app.use(morgan("dev", { skip: (req) => req.headers["x-snapshot-build"] === "1" }));
 
 /* ---------- public page cache: drop entries after admin changes ---------- */
 // Public book pages are served from memory (utils/publicCache.js, routes/seo.js)
@@ -51,6 +52,8 @@ app.use(morgan("dev"));
       for (const id of fullPath.match(UUID_RE) || []) {
         publicCache.invalidateBook(id);
         seoPages.invalidateBook(id);
+        // refresh this book in the visitor snapshot (lists follow with the next full rebuild)
+        if (!fullPath.startsWith("/api/public/")) require("./utils/publicSnapshot").scheduleBookRefresh(id);
       }
       // approve / reject only carries the comment id, not the book id
       if (fullPath.startsWith("/api/admin/comments")) publicCache.invalidatePrefix("comments:");
@@ -164,6 +167,28 @@ app.use((req, res, next) => {
     return next();
   }
   return adminAuthRequired(req, res, next);
+});
+
+/**
+ * Visitors never reach the database.
+ * Every public read (/api/public/*, /api/themes) is answered from a snapshot
+ * that the server generates itself (utils/publicSnapshot.js); anything that is
+ * not in the snapshot -- search terms, other parameters, unknown ids -- gets
+ * 404. Only admin requests (cookie) go to the live API. Visitor writes that
+ * stay allowed: guest comments and newsletter sign-up.
+ */
+const publicSnapshot = require("./utils/publicSnapshot");
+app.use(publicSnapshot.middleware);
+
+// Admin: rebuild the snapshot now / show its state
+app.post("/api/admin/public-snapshot/rebuild", adminAuthRequired, (req, res) => {
+  const st = publicSnapshot.status();
+  if (st.building?.running) return res.status(202).json(st);
+  publicSnapshot.rebuild().catch(() => {});
+  return res.status(202).json(publicSnapshot.status());
+});
+app.get("/api/admin/public-snapshot", adminAuthRequired, (req, res) => {
+  res.json(publicSnapshot.status());
 });
 
 /* ---------- cover upload ---------- */
@@ -415,10 +440,11 @@ app.get("/api/public/home-highlights", async (req, res) => {
 });
 
 /* ---------- health ---------- */
+// health: the DB check only for admins; visitors get a plain "ok" without a query
 app.get("/health", async (req, res, next) => {
   try {
     const pool = req.app.get("pgPool");
-    if (pool) await pool.query("select 1");
+    if (pool && isAdminRequest(req)) await pool.query("select 1");
     res.send("ok");
   } catch (e) {
     next(e);
@@ -429,7 +455,7 @@ app.get("/health", async (req, res, next) => {
 app.get("/api/health", async (req, res, next) => {
   try {
     const pool = req.app.get("pgPool");
-    if (pool) await pool.query("select 1");
+    if (pool && isAdminRequest(req)) await pool.query("select 1");
     res.json({ ok: true });
   } catch (e) {
     next(e);

@@ -9,7 +9,7 @@ export default function AnalyticsPage() {
 
   // search UI state
   const [bucket, setBucket] = useState("finished");
-  const [q, setQ] = useState("");
+  const q = ""; // search removed (public site has no DB access)
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
 
@@ -136,15 +136,7 @@ export default function AnalyticsPage() {
             </Link>
           </div>
 
-          <input
-            className="zr-input"
-            value={q}
-            onChange={(e) => {
-              setQ(e.target.value);
-              setPage(1);
-            }}
-            placeholder={t("analytics_search_placeholder")}
-          />
+          {/* no free-text search: visitors only get pre-built pages (backend/utils/publicSnapshot.js) */}
 
           <select
             className="zr-select"
