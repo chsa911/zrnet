@@ -1,27 +1,42 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
+// English is the fallback for missing keys, so it is always included.
+// The other languages are downloaded only when they are used.
 import en from "../i18n/en.json";
-import de from "../i18n/de.json";
-import fr from "../i18n/fr.json";
-import es from "../i18n/es.json";
-import ptBR from "../i18n/pt-BR.json";
 
 const SUPPORTED = ["en", "de", "fr", "es", "pt-BR"];
 
-const TRANSLATIONS = {
-  en,
-  de,
-  fr,
-  es,
-  "pt-BR": ptBR,
+const LOADERS = {
+  de: () => import("../i18n/de.json"),
+  fr: () => import("../i18n/fr.json"),
+  es: () => import("../i18n/es.json"),
+  "pt-BR": () => import("../i18n/pt-BR.json"),
 };
+
+const TRANSLATIONS = { en };
+
+/** Download a language file (once). Resolves when it can be used. */
+export async function loadLocale(locale) {
+  if (TRANSLATIONS[locale] || !LOADERS[locale]) return;
+  try {
+    const mod = await LOADERS[locale]();
+    TRANSLATIONS[locale] = mod.default || mod;
+  } catch {
+    // offline or failed: English fallback keeps working
+  }
+}
 
 function interpolate(template, vars) {
   return String(template ?? "").replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k] ?? ""));
 }
 
-function detectInitialLocale() {
-  const saved = localStorage.getItem("zr_locale");
+export function detectInitialLocale() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem("zr_locale");
+  } catch {
+    /* storage blocked */
+  }
   if (saved && SUPPORTED.includes(saved)) return saved;
 
   const nav = (navigator.language || "").trim(); // e.g. "de-DE"
@@ -36,21 +51,35 @@ function detectInitialLocale() {
 const I18nContext = createContext(null);
 
 export function I18nProvider({ children }) {
-  const [locale, setLocale] = useState(detectInitialLocale);
+  const [locale, setLocaleState] = useState(detectInitialLocale);
+  const [, setLoadedTick] = useState(0);
 
   useEffect(() => {
-    localStorage.setItem("zr_locale", locale);
+    try {
+      localStorage.setItem("zr_locale", locale);
+    } catch {
+      /* storage blocked */
+    }
     document.documentElement.lang = locale;
+    // normally already loaded by main.jsx / setLocale; this is the safety net
+    if (!TRANSLATIONS[locale]) loadLocale(locale).then(() => setLoadedTick((n) => n + 1));
   }, [locale]);
 
+  // switch only once the new language file is there (no flash of English)
+  const setLocale = useCallback((next) => {
+    if (!SUPPORTED.includes(next)) return;
+    loadLocale(next).then(() => setLocaleState(next));
+  }, []);
+
+  const dict = TRANSLATIONS[locale];
   const t = useMemo(() => {
-    const dict = TRANSLATIONS[locale] || TRANSLATIONS.en || {};
+    const d = dict || TRANSLATIONS.en || {};
     const fallback = TRANSLATIONS.en || {};
     return (key, vars) => {
-      const raw = dict[key] ?? fallback[key] ?? key;
+      const raw = d[key] ?? fallback[key] ?? key;
       return interpolate(raw, vars);
     };
-  }, [locale]);
+  }, [dict]);
 
   const value = useMemo(
     () => ({
@@ -59,7 +88,7 @@ export function I18nProvider({ children }) {
       t,
       supported: SUPPORTED,
     }),
-    [locale, t]
+    [locale, setLocale, t]
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

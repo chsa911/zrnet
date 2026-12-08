@@ -1,4 +1,5 @@
 import React from "react";
+import ResponsiveImg from "../components/ResponsiveImg";
 import { Link, Navigate, useParams } from "react-router-dom";
 
 import { useI18n } from "../context/I18nContext";
@@ -19,7 +20,7 @@ function Block({ block, t }) {
     case "img":
       return (
         <figure className="zr-info__figure">
-          <img className="zr-info__img" src={block.src} alt={t(block.altKey)} />
+          <ResponsiveImg className="zr-info__img" src={block.src} alt={t(block.altKey)} />
           {block.captionKey ? (
             <figcaption className="zr-info__caption">{t(block.captionKey)}</figcaption>
           ) : null}

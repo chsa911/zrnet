@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import ResponsiveImg from "../components/ResponsiveImg";
 import { Link } from "react-router-dom";
 import { useI18n } from "../context/I18nContext";
 import { apiUrl } from "../api/apiRoot";
@@ -221,7 +222,7 @@ const pickCover = useMemo(
         </div>
 
         <div className="pil-hero__media">
-          <img className="pil-hero__image" src={HERO_IMG} alt={t("home_hero_image_alt")} />
+          <ResponsiveImg className="pil-hero__image" src={HERO_IMG} alt={t("home_hero_image_alt")} fetchPriority="high" />
         </div>
       </section>
 

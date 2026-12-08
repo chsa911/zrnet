@@ -1,36 +1,38 @@
 import React, { Suspense, lazy, useEffect, useState } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import Layout from "./components/Layout";
-import ActivitiesToday from "./components/ActivitiesToday";
-import OpenIssuesBanner from "./components/OpenIssuesBanner";
 import "./styles/css/zr-admin.css";
 import Home from "./pages/Home";
-import ComingSoonPage from "./pages/ComingSoonPage";
-import CollectionPage from "./pages/CollectionPage";
 import { findComingSoon } from "./utils/comingSoon";
-import LegacyHtmlPage from "./pages/LegacyHtmlPage";
-import InfoPage from "./pages/InfoPage";
-import BookThemesPage from "./pages/BookThemesPage";
-import ThemeBooksPage from "./pages/ThemeBooksPage";
-import StatsDetailPage from "./pages/StatsDetailPage";
-import MostReadAuthorsPage from "./pages/MostReadAuthorsPage";
-import AuthorReadingStatsPage from "./pages/AuthorReadingStatsPage";
-import AuthorsOverviewPage from "./pages/AuthorsOverviewPage";
-import AuthorPage from "./pages/AuthorPage";
-import AuthorProfilePage from "./pages/AuthorProfilePage";
-import BookPage from "./pages/BookPage";
-/*import NewsletterPage from "./pages/NewsletterPage";
-*/
-import ThemeSubthemesAuthorsPage from "./pages/ThemeSubthemesAuthorsPage";
-import { processUploadQueue } from "./utils/uploadQueue";
-import AuthorsIndexPage from "./pages/AuthorsIndexPage";
-import NewsPage from "./pages/NewsPage";
-import HomeTitlesPage from "./pages/HomeTitlesPage";
 import { API_BASE } from "./api/config";
-import SubGenrePage from "./pages/SubGenrePage";
-import KeywordPage from "./pages/KeywordPage";
-import CoachingPage from "./pages/CoachingPage";
-import ReadingDiaryPage from "./pages/ReadingDiaryPage";
+import { mayHaveUploadQueue } from "./utils/uploadQueueProbe";
+
+// Public pages are loaded on demand too: a visitor downloads only the page
+// they open (Home stays in the main file, it is the most common entry page).
+const ComingSoonPage = lazy(() => import("./pages/ComingSoonPage"));
+const CollectionPage = lazy(() => import("./pages/CollectionPage"));
+const LegacyHtmlPage = lazy(() => import("./pages/LegacyHtmlPage"));
+const InfoPage = lazy(() => import("./pages/InfoPage"));
+const BookThemesPage = lazy(() => import("./pages/BookThemesPage"));
+const ThemeBooksPage = lazy(() => import("./pages/ThemeBooksPage"));
+const StatsDetailPage = lazy(() => import("./pages/StatsDetailPage"));
+const MostReadAuthorsPage = lazy(() => import("./pages/MostReadAuthorsPage"));
+const AuthorReadingStatsPage = lazy(() => import("./pages/AuthorReadingStatsPage"));
+const AuthorsOverviewPage = lazy(() => import("./pages/AuthorsOverviewPage"));
+const AuthorPage = lazy(() => import("./pages/AuthorPage"));
+const AuthorProfilePage = lazy(() => import("./pages/AuthorProfilePage"));
+const BookPage = lazy(() => import("./pages/BookPage"));
+const ThemeSubthemesAuthorsPage = lazy(() => import("./pages/ThemeSubthemesAuthorsPage"));
+const NewsPage = lazy(() => import("./pages/NewsPage"));
+const HomeTitlesPage = lazy(() => import("./pages/HomeTitlesPage"));
+const SubGenrePage = lazy(() => import("./pages/SubGenrePage"));
+const KeywordPage = lazy(() => import("./pages/KeywordPage"));
+const CoachingPage = lazy(() => import("./pages/CoachingPage"));
+const ReadingDiaryPage = lazy(() => import("./pages/ReadingDiaryPage"));
+
+// Admin-only widgets shown on every admin page
+const ActivitiesToday = lazy(() => import("./components/ActivitiesToday"));
+const OpenIssuesBanner = lazy(() => import("./components/OpenIssuesBanner"));
 
 // Admin-only pages are loaded on demand so visitors don't download them.
 const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
@@ -105,8 +107,10 @@ function AdminOnly({ children, plain = false }) {
   return (
     <RequireAdmin>
       <div className={plain ? undefined : "zr-admin"}>
-        <OpenIssuesBanner />
-        <ActivitiesToday />
+        <Suspense fallback={null}>
+          <OpenIssuesBanner />
+          <ActivitiesToday />
+        </Suspense>
         {children}
       </div>
     </RequireAdmin>
@@ -127,8 +131,12 @@ export default function App() {
   useEffect(() => {
     let alive = true;
 
+    // Only browsers that have queued something (admin devices) need the
+    // queue code; everyone else skips the download.
     const run = async () => {
       try {
+        if (!(await mayHaveUploadQueue())) return;
+        const { processUploadQueue } = await import("./utils/uploadQueue");
         await processUploadQueue({ maxJobs: 10 });
       } catch {
         // ignore (queue persists)
