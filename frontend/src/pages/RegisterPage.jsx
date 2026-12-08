@@ -39,6 +39,11 @@ function isStandalonePwa() {
   );
 }
 
+// Touch screen + narrow viewport = phone. Desktop/laptop keeps the desktop form.
+function isPhone() {
+  return !!window.matchMedia?.("(pointer: coarse) and (max-width: 820px)")?.matches;
+}
+
 export default function RegisterPage(props) {
   const [lastRegisteredBook, setLastRegisteredBook] = useState(null);
   const [wishlist, setWishlist] = useState(false);
@@ -52,8 +57,8 @@ export default function RegisterPage(props) {
   // is closed by the server (followup_attempt_ids)
   const followup = location.state?.followup || null;
 
-  // Phone form whenever the site runs as home-screen app (staging and prod).
-  const usePwaForm = isStandalonePwa();
+  // Phone form on phones (Safari or home-screen app), staging and prod.
+  const usePwaForm = isStandalonePwa() || isPhone();
 
   function handleSuccess(result) {
     if (followup) navigate(location.pathname, { replace: true, state: null });
