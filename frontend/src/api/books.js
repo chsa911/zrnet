@@ -71,6 +71,17 @@ async function http(path, { method = "GET", json, body, headers, signal, timeout
     try {
       data = text ? JSON.parse(text) : null;
     } catch {}
+    // Admin cookie missing/expired (e.g. home-screen app has its own cookie
+    // store, or ADMIN_PASSWORD changed). Backend answers plain-text
+    // "Unauthorized", so give it a stable code + readable message.
+    if (res.status === 401) {
+      throw apiError("Nicht angemeldet – die Admin-Sitzung ist abgelaufen. Bitte neu anmelden.", {
+        status: 401,
+        code: "not_logged_in",
+        authRequired: true,
+        data,
+      });
+    }
     const code = (data && typeof data === "object" && data.error) || `http_${res.status}`;
     // Prefer the backend's readable message; never surface an HTML error page.
     const msg = (data && typeof data === "object" && (data.message || data.error)) || code;
@@ -441,4 +452,32 @@ export async function copyBookCover(sourceBookId, target, { signal } = {}) {
     json: { target: String(target).trim() },
     signal,
   });
+}
+
+
+// ---- admin session (used to re-login inline without leaving a form) ----
+export function isAuthError(err) {
+  return err?.status === 401 || err?.code === "not_logged_in" || !!err?.authRequired;
+}
+
+// true = logged in, false = not logged in, null = could not check (offline)
+export async function checkAdminSession() {
+  try {
+    const res = await fetch(buildUrl("/admin/me"), { credentials: "include", cache: "no-store" });
+    if (res.status === 401) return false;
+    return res.ok ? true : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function adminLogin(password) {
+  const res = await fetch(buildUrl("/admin/login"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    cache: "no-store",
+    body: JSON.stringify({ password }),
+  });
+  return res.ok;
 }

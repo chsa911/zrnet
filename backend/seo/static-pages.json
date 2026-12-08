@@ -1,12 +1,12 @@
 {
   "/": {
-    "title": "Reading in every spare minute – 5,000+ paper books",
-    "description": "Christopher's collection of more than 5,000 paper books, the 3-R technique for reading on the go (Rip. Read. Remove.) and the books he recommends most.",
+    "title": "Reading in every spare minute – the 3R method",
+    "description": "Christopher's 3R method for reading on the go (Rip. Read. Remove.) and the books he recommends most.",
     "h1": "Hi, I'm Christopher – and I read in every spare minute.",
     "paragraphs": [
-      "Here you'll find my collection of more than 5,000 paper books, the 3-R technique that makes it possible, and the books I'd most like to put into your hands myself.",
+      "Here you'll find the 3R method that lets me read in every spare minute, and the books I'd most like to put into your hands myself.",
       "Turn waiting time into reading time.",
-      "PagesInLine is a paper-book-based method to support a relaxed reading experience. Pocket sections, real-life minutes, visible progress. No smartphone reading. No e-reader. Just pages.",
+      "The 3R method (Rip. Read. Remove.) is a paper-book-based method for relaxed reading. Pocket sections, real-life minutes, visible progress. No smartphone reading. No e-reader. Just pages.",
       "This saying best explains my time consuming book procurement, administration and reading process and my disruptive reading technique which enables me to read every free minute and to select only pageturners out of a big variety of books. A dream!!"
     ],
     "steps": [
@@ -24,7 +24,7 @@
   },
   "/collection": {
     "title": "My whole collection",
-    "description": "Search Christopher's whole collection of more than 5,000 paper books by title or author.",
+    "description": "Search Christopher's paper books by title or author.",
     "h1": "My whole collection"
   },
   "/authors": {
@@ -66,13 +66,13 @@
   },
   "/info/how-it-works": {
     "title": "How I read: everywhere.",
-    "description": "That's what the 3-R technique gives me: being able to read anytime – at the supermarket checkout, on the train, while waiting for the train.",
+    "description": "That's what the 3R method gives me: being able to read anytime – at the supermarket checkout, on the train, while waiting for the train.",
     "h1": "How I read: everywhere.",
     "paragraphs": [
-      "That's what the 3-R technique gives me: being able to read anytime – at the supermarket checkout, on the train, while waiting for the train.",
+      "That's what the 3R method gives me: being able to read anytime – at the supermarket checkout, on the train, while waiting for the train.",
       "Swiping on a smartphone means changing content when you’ve seen enough or don’t like it.",
       "With paper books that seemed impossible — until I had the idea to cut them into small pieces. A new world opened up for me.",
-      "This technique gave me a lot of advantages:",
+      "This method gave me a lot of advantages:",
       "Advantage 1: The pages are always close to me when an occasion for reading comes up — supermarket line, check-in, train, plane, and so on. Advantage 2: I can carry several book parts with me and switch to another book if it doesn't grab me. I toss finished pages right away, so I always know where I left off. Advantage 3: Because I buy my books secondhand and in bulk at flea markets, a bad pick costs me nothing — in the end I only ever finish the books that actually excite me.",
       "Rip",
       "Rip sections out of the book.",
@@ -95,15 +95,15 @@
   },
   "/info/faq": {
     "title": "Questions you might have",
-    "description": "The most important questions about the 3R technique, answered briefly and clearly.",
+    "description": "The most important questions about the 3R method, answered briefly and clearly.",
     "h1": "Questions you might have",
     "paragraphs": [
-      "The most important questions about the 3R technique, answered briefly and clearly."
+      "The most important questions about the 3R method, answered briefly and clearly."
     ],
     "faq": [
       {
         "q": "Why not simply carry the whole book?",
-        "a": "Because that is often exactly where reading moments fail in daily life. The 3R technique makes paper books easier to use in short free time windows."
+        "a": "Because that is often exactly where reading moments fail in daily life. The 3R method makes paper books easier to use in short free time windows."
       },
       {
         "q": "Why is an app needed for that?",
@@ -111,10 +111,10 @@
       },
       {
         "q": "Why not just use e-books?",
-        "a": "Because many readers deliberately want to stay with paper books. The 3R technique is for people who want a physical reading experience."
+        "a": "Because many readers deliberately want to stay with paper books. The 3R method is for people who want a physical reading experience."
       },
       {
-        "q": "Who is the 3R technique interesting for?",
+        "q": "Who is the 3R method interesting for?",
         "a": "Especially for people with many books at home, little free time, and the wish to truly use books in daily life instead of only collecting them."
       }
     ]

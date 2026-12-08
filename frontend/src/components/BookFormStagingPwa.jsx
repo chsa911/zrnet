@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createWorker, PSM } from "tesseract.js";
 import { BrowserMultiFormatReader } from "@zxing/browser";
 import {
+  adminLogin,
+  checkAdminSession,
+  isAuthError,
   lookupIsbn,
   registerBook,
   updateBook,
@@ -392,6 +395,53 @@ export default function BookFormStagingPwa({
   const [wishMatches, setWishMatches] = useState([]);
   const takeOverIdRef = useRef(null); // gewählter Wunschlisten-Eintrag -> übernehmen
   const forceNewRef = useRef(false); // "Neues Buch anlegen" -> Prüfung überspringen
+  // Admin-Sitzung abgelaufen (401): Login direkt im Formular, Foto + Eingaben bleiben erhalten.
+  const [authLost, setAuthLost] = useState(false);
+  const [loginPw, setLoginPw] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginErr, setLoginErr] = useState("");
+  const noteAuthError = (err) => {
+    if (!isAuthError(err)) return false;
+    setAuthLost(true);
+    return true;
+  };
+
+  // The home-screen app can stay open for days: re-check the session whenever it
+  // comes back to the foreground, so an expired login shows up before scanning.
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      if (document.visibilityState !== "visible") return;
+      const ok = await checkAdminSession();
+      if (alive && ok === false) setAuthLost(true);
+    };
+    check();
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, []);
+
+  async function onInlineLogin() {
+    if (!loginPw) return;
+    setLoginBusy(true);
+    setLoginErr("");
+    try {
+      const ok = await adminLogin(loginPw);
+      if (!ok) {
+        setLoginErr("Passwort falsch.");
+        return;
+      }
+      setAuthLost(false);
+      setLoginPw("");
+      setMsg("Wieder angemeldet ✔ – Eingaben und Foto sind noch da. Bitte den letzten Schritt wiederholen.", "success");
+    } catch {
+      setLoginErr("Server nicht erreichbar.");
+    } finally {
+      setLoginBusy(false);
+    }
+  }
   const isbnPhotoInputRef = useRef(null);
   const isbnVideoRef = useRef(null);
   const stopIsbnScannerRef = useRef(() => {});
@@ -455,6 +505,7 @@ export default function BookFormStagingPwa({
           setBarcodePreview(p);
         } catch (e) {
           if (!alive) return;
+          noteAuthError(e);
           setBarcodePreview(null);
           setBarcodePreviewErr(e?.message || "Kein Barcode Vorschlag");
         }
@@ -561,6 +612,7 @@ export default function BookFormStagingPwa({
         );
       }
     } catch (e) {
+      noteAuthError(e);
       setMsg(e?.message || "ISBN Lookup fehlgeschlagen", "error");
     } finally {
       setIsbnBusy(false);
@@ -798,6 +850,7 @@ export default function BookFormStagingPwa({
         return; // Formular + Foto bleiben, Auswahl unten
       }
       console.error("[BookFormStagingPwa] save failed", err);
+      noteAuthError(err);
       const base = friendlySaveErrorMessage(err);
       const hint = isNoResponseError(err)
         ? " Unklar, ob gespeichert wurde – einfach erneut auf Speichern tippen, es entsteht kein Duplikat."
@@ -838,6 +891,7 @@ export default function BookFormStagingPwa({
         await uploadAndVerifyCover(savedId);
       } catch (e) {
         console.error("[BookFormStagingPwa] cover upload failed", e);
+        noteAuthError(e);
         setPendingCover({ id: savedId, label, savedText });
         setMsg(
           `⚠ ${savedText}, aber das Cover wurde NICHT hochgeladen: ${friendlySaveErrorMessage(e, "Upload fehlgeschlagen.")}\n` +
@@ -885,6 +939,7 @@ export default function BookFormStagingPwa({
       finishSuccess(`${pendingCover.savedText || "Gespeichert ✔"} · Cover gespeichert und geprüft ✔`);
     } catch (e) {
       console.error("[BookFormStagingPwa] cover retry failed", e);
+      noteAuthError(e);
       setMsg(
         `⚠ Buch ist gespeichert, Cover-Upload erneut fehlgeschlagen: ${friendlySaveErrorMessage(e, "Upload fehlgeschlagen.")}\n` +
           "Später nochmal „Cover erneut hochladen“ tippen oder „Ohne Cover weiter“.",
@@ -910,6 +965,35 @@ export default function BookFormStagingPwa({
   return (
     <form onSubmit={onSubmit} onKeyDown={preventImplicitSubmit} noValidate style={{ display: "grid", gap: 12 }}>
       <h2 style={{ margin: 0 }}>{isEdit ? "Edit Book (PWA)" : "Register Book (PWA)"}</h2>
+
+      {authLost ? (
+        <div
+          className="zr-card"
+          role="alert"
+          style={{ display: "grid", gap: 8, border: "2px solid rgba(200,0,0,0.45)", background: "rgba(200,0,0,0.05)" }}
+        >
+          <div style={{ fontWeight: 800 }}>Nicht angemeldet</div>
+          <div>Die Admin-Sitzung ist abgelaufen. Hier neu anmelden – Foto und Eingaben bleiben erhalten.</div>
+          <input
+            type="password"
+            autoComplete="current-password"
+            placeholder="Admin-Passwort"
+            value={loginPw}
+            onChange={(e) => setLoginPw(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                onInlineLogin();
+              }
+            }}
+            style={{ padding: 10, fontSize: 16 }}
+          />
+          {loginErr ? <div style={{ color: "#b00" }}>{loginErr}</div> : null}
+          <button type="button" className="zr-btn2 zr-btn2--primary" disabled={loginBusy || !loginPw} onClick={onInlineLogin}>
+            {loginBusy ? "Melde an …" : "Anmelden"}
+          </button>
+        </div>
+      ) : null}
 
       {msg ? (
         <div

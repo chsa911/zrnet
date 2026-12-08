@@ -17,7 +17,7 @@ export const SITE_ORIGIN = "https://christopherspages.com";
 // English version of the site. Pages pass translated strings via useSeo().
 export const DEFAULT_TITLE = `${SITE_NAME} – Turn waiting time into reading time`;
 export const DEFAULT_DESCRIPTION =
-  "PagesInLine: split paperbacks into pocket sections and turn every waiting minute into reading time. My books, authors, themes and recommendations.";
+  "Christophers Pages: split paperbacks into pocket sections and turn every waiting minute into reading time. My books, authors, themes and recommendations.";
 const DEFAULT_IMAGE = `${SITE_ORIGIN}/assets/images/allgemein/hosentasche_link.jpeg`;
 
 function clip(text, max = 160) {

@@ -29,6 +29,8 @@ export const BOOK_SAVE_ERROR_MESSAGES = {
     "Server nicht erreichbar. Bitte Internetverbindung prüfen und erneut versuchen – deine Eingaben bleiben erhalten.",
   timeout:
     "Der Server hat nicht rechtzeitig geantwortet. Bitte erneut auf Speichern tippen – es entsteht dabei kein Duplikat.",
+  not_logged_in: "Nicht angemeldet – die Admin-Sitzung ist abgelaufen. Bitte neu anmelden.",
+  http_401: "Nicht angemeldet – die Admin-Sitzung ist abgelaufen. Bitte neu anmelden.",
   http_413: "Die Datei ist zu groß für den Server.",
   http_502: "Server gerade nicht erreichbar (502). Bitte gleich erneut versuchen.",
   http_503: "Server gerade nicht erreichbar (503). Bitte gleich erneut versuchen.",
