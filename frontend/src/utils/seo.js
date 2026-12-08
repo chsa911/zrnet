@@ -11,7 +11,7 @@
 import { useEffect } from "react";
 
 export const SITE_NAME = "Christophers Pages";
-export const SITE_ORIGIN = "https://pagesinline.com";
+export const SITE_ORIGIN = "https://christopherspages.com";
 
 // English defaults: Google crawls without a saved locale, so it sees the
 // English version of the site. Pages pass translated strings via useSeo().

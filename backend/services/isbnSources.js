@@ -46,7 +46,7 @@ const GENRE_RE = /^((der|ein) )?((historischer|psycho|kriminal|liebes|abenteuer|
 const isGenreLabel = (s) => GENRE_RE.test(String(s || "").trim());
 
 // "Strayed, Cheryl [Verfasser]" -> "Cheryl Strayed"; Übersetzer/Herausgeber/Illustratoren raus
-const NON_AUTHOR_ROLE = /(übers|uebers|hrsg|herausgeber|illustr|bearb|nachw|vorw|mitwirk|sprecher|translator|editor)/i;
+const NON_AUTHOR_ROLE = /(übers|uebers|hrsg|herausgeber|illustr|bearb|nachw|vorw|mitwirk|sprecher|translator|editor|fotogr|fotos?\b|photogr|photos?\b|bilder|karten|kartogr)/i;
 function cleanPerson(raw) {
   const s = String(raw || "").trim();
   const role = (s.match(/\[([^\]]*)\]/) || [])[1] || "";
@@ -62,8 +62,14 @@ function cleanPerson(raw) {
 }
 
 // Verfasserangabe aus dem Titel ("… / Peter Huber. Aus dem Engl. von …") -> ["Peter Huber"]
+// Eckige Klammern sind Zusätze der DNB ("John Terry. [Fotos: Charles Best]") und gehören
+// nie zum Namen – auch nicht, wenn die schließende Klammer fehlt.
 function authorsFromResponsibility(resp) {
-  const first = String(resp || "").split(/\s*[;.]\s+(?=[A-ZÄÖÜa-zäöü])/)[0] || "";
+  const cleaned = String(resp || "")
+    .replace(/\[[^\]]*(\]|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const first = (cleaned.split(/\s*[;.]\s+(?=[A-ZÄÖÜa-zäöü])/)[0] || "").replace(/[\s.;:,]+$/, "");
   if (!first || NON_AUTHOR_ROLE.test(first) || /^(hrsg|von der|bearb|zsgest|ausgew)/i.test(first)) return [];
   return first
     .replace(/^(von|by|de)\s+/i, "")

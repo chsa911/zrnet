@@ -4,7 +4,7 @@
 #         ssh root@46.224.178.235 'docker exec zrnet-caddy-1 caddy validate --config /etc/caddy/Caddyfile && docker exec zrnet-caddy-1 caddy reload --config /etc/caddy/Caddyfile'
 
 bookswiper.com, www.bookswiper.com {
-	redir https://pagesinline.com{uri} permanent
+	redir https://christopherspages.com{uri} permanent
 }
 
 zenreader.net, www.zenreader.net {
@@ -17,11 +17,11 @@ zenreader.net, www.zenreader.net {
 	}
 
 	handle {
-		redir https://pagesinline.com{uri} permanent
+		redir https://christopherspages.com{uri} permanent
 	}
 }
 
-pagesinline.com {
+christopherspages.com {
 	encode gzip zstd
 
 	# Public site ON. Free-text DB search is blocked in the backend (app.js).
@@ -41,6 +41,12 @@ pagesinline.com {
 	handle {
 		reverse_proxy zrnet-web-1:80
 	}
+}
+
+# Old domain and www variants: permanent (301) redirect to the main domain,
+# keeping the path, so old links and indexed pages land on the same page.
+pagesinline.com, www.pagesinline.com, www.christopherspages.com {
+	redir https://christopherspages.com{uri} permanent
 }
 
 staging.pagesinline.com {

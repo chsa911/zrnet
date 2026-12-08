@@ -6,7 +6,7 @@
 const express = require("express");
 const router = express.Router();
 
-const SITE = (process.env.PUBLIC_SITE_URL || "https://pagesinline.com").replace(/\/+$/, "");
+const SITE = (process.env.PUBLIC_SITE_URL || "https://christopherspages.com").replace(/\/+$/, "");
 const CACHE_MS = 24 * 60 * 60 * 1000; // rebuild at most once per day (spares the database)
 
 // Public pages that exist independently of the database.

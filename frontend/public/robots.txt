@@ -23,4 +23,4 @@ User-agent: Amazonbot
 User-agent: ImagesiftBot
 Disallow: /
 
-Sitemap: https://pagesinline.com/sitemap.xml
+Sitemap: https://christopherspages.com/sitemap.xml

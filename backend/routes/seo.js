@@ -16,13 +16,13 @@ const router = express.Router();
 
 const STATIC_PAGES = require("../seo/static-pages.json");
 
-const SITE = (process.env.PUBLIC_SITE_URL || "https://pagesinline.com").replace(/\/+$/, "");
+const SITE = (process.env.PUBLIC_SITE_URL || "https://christopherspages.com").replace(/\/+$/, "");
 const SITE_NAME = "Christophers Pages";
 const DEFAULT_TITLE = `${SITE_NAME} – Turn waiting time into reading time`;
 const DEFAULT_DESCRIPTION =
   "PagesInLine: split paperbacks into pocket sections and turn every waiting minute into reading time. My books, authors, themes and recommendations.";
 const DEFAULT_IMAGE = `${SITE}/assets/images/allgemein/hosentasche_link.jpeg`;
-const SAME_AS = ["https://www.youtube.com/@pagesinline", "https://www.tiktok.com/@christopherspages"];
+const SAME_AS = ["https://www.tiktok.com/@christopherspages"];
 const API_SELF = `http://127.0.0.1:${Number(process.env.PORT || 4000)}`;
 
 // Long cache: every crawler hit on an uncached page queries the database and
