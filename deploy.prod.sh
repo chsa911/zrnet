@@ -17,30 +17,38 @@ git reset --hard origin/master
 docker compose config >/dev/null
 docker compose up -d --build api web
 
-# Optional: rebuild the public snapshot (utils/publicSnapshot.js) so changes
-# to page titles, descriptions, canonical URLs etc. go live now and not only
-# after the nightly rebuild at 04:30. A full rebuild takes ~2 hours and keeps
-# the Neon database awake, so it only runs when asked for:
-#   REBUILD_SNAPSHOT=1 bash deploy.prod.sh
+# Public snapshot (utils/publicSnapshot.js): visitors are served from a stored
+# copy of all public pages, so new page texts only show after it is refreshed.
+#  - default: refresh only the fixed pages (home, info pages, FAQ, lists ...)
+#    and the sitemap. Takes seconds.
+#  - REBUILD_SNAPSHOT=1 bash deploy.prod.sh: full rebuild of everything
+#    (books, authors, themes ...). Takes ~2 hours and keeps the Neon database
+#    awake; otherwise that happens nightly at 04:30 anyway.
 # Runs inside the API container, which already has ADMIN_PASSWORD in its
 # environment. A failure here does not stop the deploy.
-if [ "${REBUILD_SNAPSHOT:-0}" = "1" ]; then
 echo "Waiting for API..."
 for i in $(seq 1 30); do
   if docker exec zrnet-api-1 wget -qO- http://127.0.0.1:4000/api/public/seo/head >/dev/null 2>&1; then break; fi
   sleep 2
 done
-docker exec zrnet-api-1 node -e '
-fetch("http://127.0.0.1:4000/api/admin/public-snapshot/rebuild", {
+if [ "${REBUILD_SNAPSHOT:-0}" = "1" ]; then
+  SNAP_ACTION=rebuild
+else
+  SNAP_ACTION=refresh-pages
+fi
+docker exec -e SNAP_ACTION="$SNAP_ACTION" zrnet-api-1 node -e '
+const action = process.env.SNAP_ACTION;
+fetch("http://127.0.0.1:4000/api/admin/public-snapshot/" + action, {
   method: "POST",
   headers: { cookie: "admin_auth=" + encodeURIComponent(process.env.ADMIN_PASSWORD || "") },
 })
-  .then((r) => console.log("Public snapshot rebuild started (HTTP " + r.status + "), takes about 2 hours"))
-  .catch((e) => console.error("Public snapshot rebuild failed:", e.message));
-' || echo "Public snapshot rebuild could not be started"
-else
-  echo "Public snapshot not rebuilt (nightly at 04:30; use REBUILD_SNAPSHOT=1 to rebuild now)"
-fi
+  .then(async (r) => {
+    const body = await r.text();
+    if (action === "rebuild") console.log("Public snapshot full rebuild started (HTTP " + r.status + "), takes about 2 hours");
+    else console.log("Public snapshot pages refreshed (HTTP " + r.status + "): " + body);
+  })
+  .catch((e) => console.error("Public snapshot " + action + " failed:", e.message));
+' || echo "Public snapshot $SNAP_ACTION could not be started"
 
 docker exec zrnet-caddy-1 caddy reload --config /etc/caddy/Caddyfile
 docker compose ps

@@ -20,7 +20,10 @@
 //   - on server start if no snapshot file exists yet,
 //   - every night at 04:30 Europe/Berlin,
 //   - on demand: POST /api/admin/public-snapshot/rebuild (button on the admin dashboard),
-//   - for a single book a few seconds after an admin change to that book.
+//   - for a single book a few seconds after an admin change to that book,
+//   - for the fixed pages only (home, info, lists ...) and the sitemap:
+//     POST /api/admin/public-snapshot/refresh-pages, run by every deploy.
+//     Takes seconds instead of the ~2 hours of a full rebuild.
 // It is kept on disk (UPLOAD_ROOT/public-snapshot/snapshot.ndjson) so a
 // restart or deploy serves the last snapshot immediately.
 
@@ -506,6 +509,33 @@ function scheduleBookRefresh(bookId) {
   if (typeof bookTimer.unref === "function") bookTimer.unref();
 }
 
+/**
+ * Re-generate only the SEO head/body of the fixed pages (SEO_SEED_PATHS:
+ * home, info pages, FAQ, lists ...) and the sitemap. Text changes to those
+ * pages go live in seconds; everything else (books, authors, themes, and
+ * pages that only use the default texts) follows with the nightly rebuild.
+ */
+async function refreshPages() {
+  if (!ctx) throw new Error("publicSnapshot not started");
+  if (state.running) return { alreadyRunning: true, ...status() };
+  // the live SEO route caches pages in memory: forget them so the new texts are used
+  try {
+    require("../routes/seo").dropOlderThan(0);
+  } catch { /* ignore */ }
+  const t0 = Date.now();
+  const fresh = new Map();
+  const grab = makeFetcher(ctx.port, fresh);
+  const urls = [
+    ...SEO_SEED_PATHS.flatMap((p) => [seoUrl("head", p), seoUrl("body", p)]),
+    "/api/public/sitemap.xml",
+  ];
+  const failed = await runPool(urls, (u) => grab(u));
+  for (const [k, e] of fresh) store.set(k, e);
+  meta.entries = store.size;
+  if (fresh.size) scheduleSave();
+  return { refreshed: fresh.size, of: urls.length, failed, secs: Math.round((Date.now() - t0) / 1000) };
+}
+
 function status() {
   return { ...meta, building: { ...state } };
 }
@@ -525,4 +555,4 @@ async function start({ pool, port }) {
   console.log("🔒 publicSnapshot: visitors are served from the snapshot only (rebuild daily 04:30 Europe/Berlin)");
 }
 
-module.exports = { middleware, start, rebuild, status, scheduleBookRefresh, canonicalKey, _internal: { linksOf, isPublicDataPath } };
+module.exports = { middleware, start, rebuild, refreshPages, status, scheduleBookRefresh, canonicalKey, _internal: { linksOf, isPublicDataPath } };

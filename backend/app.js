@@ -187,6 +187,14 @@ app.post("/api/admin/public-snapshot/rebuild", adminAuthRequired, (req, res) => 
   publicSnapshot.rebuild().catch(() => {});
   return res.status(202).json(publicSnapshot.status());
 });
+// Admin: refresh only the fixed pages (home, info ...) and the sitemap -- seconds, not hours
+app.post("/api/admin/public-snapshot/refresh-pages", adminAuthRequired, async (req, res) => {
+  try {
+    return res.json(await publicSnapshot.refreshPages());
+  } catch (e) {
+    return res.status(500).json({ error: String(e?.message || e) });
+  }
+});
 app.get("/api/admin/public-snapshot", adminAuthRequired, (req, res) => {
   res.json(publicSnapshot.status());
 });
