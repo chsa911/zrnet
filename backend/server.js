@@ -32,6 +32,24 @@ const pool = new Pool({
   ...(needsSSL ? { ssl: { rejectUnauthorized: false } } : {}),
 });
 
+// Visitor writes (guest comments, newsletter sign-up) use their own database
+// role that may only INSERT into those two tables (backend/sql/visitor_writer_role.sql).
+// Only the admin connection above can read or change data. Without
+// VISITOR_DATABASE_URL the visitor writes fall back to the main connection.
+const VISITOR_DATABASE_URL = String(process.env.VISITOR_DATABASE_URL || "").trim();
+const visitorPool = VISITOR_DATABASE_URL
+  ? new Pool({
+      connectionString: VISITOR_DATABASE_URL,
+      max: 3,
+      ...(needsSSL || /neon\.tech/i.test(VISITOR_DATABASE_URL) ? { ssl: { rejectUnauthorized: false } } : {}),
+    })
+  : null;
+if (visitorPool) {
+  console.log("[env] visitor writes use DB user:", new URL(VISITOR_DATABASE_URL).username);
+} else {
+  console.warn("⚠️ VISITOR_DATABASE_URL not set: visitor writes use the main DB connection");
+}
+
 console.log("[env] DATABASE_URL set =", Boolean(process.env.DATABASE_URL));
 
 let startReleaseJob = null;
@@ -61,6 +79,9 @@ async function shutdown(signal) {
   try {
     await pool.end();
   } catch {}
+  try {
+    if (visitorPool) await visitorPool.end();
+  } catch {}
 
   process.exit(0);
 }
@@ -82,6 +103,7 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 
     // Make pool accessible if other modules want it via app.get("pgPool")
     app.set("pgPool", pool);
+    app.set("pgVisitorPool", visitorPool || pool);
 
     // If the job supports PG, pass pool; otherwise it may throw (caught below if you wrap inside)
     if (typeof startReleaseJob === "function") {

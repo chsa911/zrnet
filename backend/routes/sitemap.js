@@ -6,6 +6,14 @@
 const express = require("express");
 const router = express.Router();
 
+const {
+  MIN_AUTHOR_BOOKS,
+  MIN_SUBGENRE_BOOKS,
+  isJunkAuthorName,
+  isPublisherNameSql,
+  TITLE_SQL,
+} = require("../utils/seoRules");
+
 const SITE = (process.env.PUBLIC_SITE_URL || "https://christopherspages.com").replace(/\/+$/, "");
 const CACHE_MS = 24 * 60 * 60 * 1000; // rebuild at most once per day (spares the database)
 
@@ -62,25 +70,39 @@ async function buildSitemap(pool) {
     entries.push(urlEntry(`/bookthemes/${encodeURIComponent(r.abbr.trim())}`));
   }
 
-  // Author pages: the SPA links them as /author/<name_display>
-  const authors = await pool.query(`
+  // Author pages: the SPA links them as /author/<name_display>.
+  // Only authors worth indexing (utils/seoRules.js, same rule as the noindex
+  // in routes/seo.js): enough books, a real name, not a publisher.
+  const authors = await pool.query(
+    `
     SELECT trim(a.name_display) AS name, MAX(b.registered_at) AS lastmod
     FROM public.authors a
     JOIN public.books b ON b.author_id = a.id
     WHERE a.name_display IS NOT NULL AND trim(a.name_display) <> ''
-    GROUP BY trim(a.name_display)
+      AND ${TITLE_SQL} IS NOT NULL
+    GROUP BY lower(trim(a.name_display)), trim(a.name_display)
+    HAVING COUNT(DISTINCT b.id) >= $1
+       AND NOT bool_or(${isPublisherNameSql("a.name_display")})
     ORDER BY trim(a.name_display)
-  `);
+    `,
+    [MIN_AUTHOR_BOOKS]
+  );
   for (const r of authors.rows) {
+    if (isJunkAuthorName(r.name)) continue;
     entries.push(urlEntry(`/author/${encodeURIComponent(r.name)}`, isoDate(r.lastmod)));
   }
 
-  const subGenres = await pool.query(`
+  const subGenres = await pool.query(
+    `
     SELECT sg.id::text AS id
     FROM public.sub_genres sg
-    WHERE EXISTS (SELECT 1 FROM public.books b WHERE b.sub_genre_id = sg.id)
+    JOIN public.books b ON b.sub_genre_id = sg.id AND ${TITLE_SQL} IS NOT NULL
+    GROUP BY sg.id
+    HAVING COUNT(*) >= $1
     ORDER BY sg.id
-  `);
+    `,
+    [MIN_SUBGENRE_BOOKS]
+  );
   for (const r of subGenres.rows) {
     entries.push(urlEntry(`/sub-genre/${encodeURIComponent(r.id)}`));
   }

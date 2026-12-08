@@ -940,13 +940,44 @@ router.get("/:id/comments", cacheJson(commentsCacheKey), async (req, res) => {
   }
 });
 
+/* Spam brake for guest comments, kept in memory (not in the database): the
+   visitor connection may only insert, not read. Max. 1 comment per 30 s and
+   5 per 10 min per IP; resets on restart, which is fine for a brake. */
+const COMMENT_WINDOW_MS = 10 * 60 * 1000;
+const recentComments = new Map(); // ipHash -> [timestamps]
+
+function commentRateLimited(ipHash, now = Date.now()) {
+  const list = (recentComments.get(ipHash) || []).filter((t) => now - t < COMMENT_WINDOW_MS);
+  recentComments.set(ipHash, list);
+  if (list.length >= 5) return true;
+  if (list.length && now - list[list.length - 1] < 30 * 1000) return true;
+  return false;
+}
+
+function noteComment(ipHash, now = Date.now()) {
+  const list = recentComments.get(ipHash) || [];
+  list.push(now);
+  recentComments.set(ipHash, list);
+  // keep the map small
+  if (recentComments.size > 5000) {
+    for (const [k, v] of recentComments) {
+      if (!v.length || now - v[v.length - 1] >= COMMENT_WINDOW_MS) recentComments.delete(k);
+    }
+  }
+}
+
 /**
  * POST /api/public/books/:id/comments
  * Guest: creates a pending comment.
+ *
+ * Write-only for visitors: it never reveals anything from the database (the
+ * answer is the same whether the book exists or not) and never changes
+ * existing rows. The comment only becomes visible after admin approval.
  */
 router.post("/:id/comments", async (req, res) => {
   try {
-    const pool = getPool(req);
+    // restricted visitor connection: may only INSERT the comment
+    const pool = req.app.get("pgVisitorPool") || getPool(req);
     const bookId = String(req.params.id || "").trim();
     if (!isUuid(bookId)) return res.status(400).json({ error: "invalid_book_id" });
 
@@ -965,57 +996,33 @@ router.post("/:id/comments", async (req, res) => {
     }
     if (countLinks(body) > 2) return res.status(400).json({ error: "too_many_links" });
 
-    const exists = await pool.query(
-      `SELECT 1 FROM public.books WHERE id = $1::uuid LIMIT 1`,
-      [bookId]
-    );
-    if (!exists.rows?.[0]) return res.status(404).json({ error: "book_not_found" });
-
     const ip = getClientIp(req);
     const ipHash = hashIp(ip);
     const ua = normStr(req.headers["user-agent"]) || null;
 
-    try {
-      const recent10 = await pool.query(
-        `
-        SELECT count(*)::int AS c
-        FROM public.book_comments
-        WHERE ip_hash = $1
-          AND created_at > (now() - interval '10 minutes')
-        `,
-        [ipHash]
-      );
-      if ((recent10.rows?.[0]?.c ?? 0) >= 5) {
-        return res.status(429).json({ error: "rate_limited" });
-      }
-
-      const recent30 = await pool.query(
-        `
-        SELECT count(*)::int AS c
-        FROM public.book_comments
-        WHERE ip_hash = $1
-          AND created_at > (now() - interval '30 seconds')
-        `,
-        [ipHash]
-      );
-      if ((recent30.rows?.[0]?.c ?? 0) >= 1) {
-        return res.status(429).json({ error: "rate_limited" });
-      }
-    } catch {
-      // ignore
+    if (commentRateLimited(ipHash)) {
+      return res.status(429).json({ error: "rate_limited" });
     }
 
     const id = crypto.randomUUID();
 
-    await pool.query(
-      `
-      INSERT INTO public.book_comments
-        (id, book_id, parent_id, author_name, body, status, ip_hash, user_agent)
-      VALUES
-        ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'pending', $6, $7)
-      `,
-      [id, bookId, parentId, authorName || null, body, ipHash, ua]
-    );
+    // Stored only if the book exists; the answer is the same either way, so
+    // the endpoint can't be used to find out which book ids exist.
+    try {
+      await pool.query(
+        `
+        INSERT INTO public.book_comments
+          (id, book_id, parent_id, author_name, body, status, ip_hash, user_agent)
+        SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5, 'pending', $6, $7
+        WHERE EXISTS (SELECT 1 FROM public.books WHERE id = $2::uuid)
+        `,
+        [id, bookId, parentId, authorName || null, body, ipHash, ua]
+      );
+    } catch (e) {
+      // unknown parent comment (foreign key): answer as usual, store nothing
+      if (e?.code !== "23503") throw e;
+    }
+    noteComment(ipHash);
 
     return res.status(201).json({ ok: true, status: "pending", id });
   } catch (err) {

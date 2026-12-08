@@ -213,10 +213,16 @@ async function bookPage(pool, id) {
   if (b.sub_genre_id && b.sub_genre_name)
     links.push({ href: `/sub-genre/${encodeURIComponent(b.sub_genre_id)}`, text: `Similar books: ${b.sub_genre_name}` });
 
+  // Without Christopher's own comment a book page is only title, author and
+  // ISBN (thin content, the same as every shop). Keep those out of the index,
+  // like the sitemap does (routes/sitemap.js lists only commented books).
+  const noindex = !comment;
+
   return {
     title: author ? `${title} by ${author}` : title,
     description,
-    canonical: path,
+    canonical: noindex ? "" : path,
+    noindex,
     image: b.cover_url ? abs(b.cover_url) : DEFAULT_IMAGE,
     imageAlt: author ? `Cover of ${title} by ${author}` : `Cover of ${title}`,
     type: "book",
@@ -228,6 +234,12 @@ async function bookPage(pool, id) {
 }
 
 const TITLE_SQL = "COALESCE(NULLIF(b.title_display,''), NULLIF(b.title_keyword,''))";
+const {
+  MIN_AUTHOR_BOOKS,
+  MIN_SUBGENRE_BOOKS,
+  isJunkAuthorName,
+  isPublisherNameSql,
+} = require("../utils/seoRules");
 
 async function authorPage(pool, rawSegment) {
   const key = safeDecode(rawSegment).trim();
@@ -238,8 +250,8 @@ async function authorPage(pool, rawSegment) {
     `
     SELECT id::text AS id, name_display, birth_date, death_date, author_nationality
     FROM public.authors
-    WHERE ${isUuid ? "id = $1::uuid" : "lower(trim(name_display)) = lower($1) OR lower(trim(abbr)) = lower($1)"}
-    ORDER BY (lower(trim(name_display)) = lower($1)) DESC
+    WHERE ${isUuid ? "id = $1::uuid" : "lower(trim(name_display)) = lower($1::text) OR lower(trim(abbr)) = lower($1::text)"}
+    ORDER BY (lower(trim(name_display)) = lower($1::text)) DESC
     LIMIT 1
     `,
     [key]
@@ -259,8 +271,24 @@ async function authorPage(pool, rawSegment) {
   );
 
   const name = a.name_display.trim();
-  // Same canonical the SPA uses (the path as requested)
-  const path = `/author/${rawSegment}`;
+  // One canonical per author, whichever form was requested (name, abbreviation
+  // or id): /author/<name>, the form the site links to and the sitemap lists.
+  const path = `/author/${encodeURIComponent(name)}`;
+
+  // Thin or junk author pages stay out of the index (same rule as the sitemap):
+  // fewer than MIN_AUTHOR_BOOKS books under this name, no letters in the name,
+  // or the "author" is really a publisher.
+  const { rows: cnt } = await pool.query(
+    `
+    SELECT COUNT(DISTINCT b.id)::int AS n, bool_or(${isPublisherNameSql("a2.name_display")}) AS is_publisher
+    FROM public.authors a2
+    LEFT JOIN public.books b ON b.author_id = a2.id AND ${TITLE_SQL} IS NOT NULL
+    WHERE lower(trim(a2.name_display)) = lower($1)
+    `,
+    [name]
+  );
+  const bookCount = cnt[0]?.n || 0;
+  const noindex = bookCount < MIN_AUTHOR_BOOKS || isJunkAuthorName(name) || !!cnt[0]?.is_publisher;
   const person = { "@context": "https://schema.org", "@type": "Person", name, url: abs(path) };
   if (a.birth_date) person.birthDate = new Date(a.birth_date).toISOString().slice(0, 10);
   if (a.death_date) person.deathDate = new Date(a.death_date).toISOString().slice(0, 10);
@@ -277,7 +305,8 @@ async function authorPage(pool, rawSegment) {
   return {
     title: `${name} – books in my collection`,
     description: `All books by ${name} in Christopher's paper-book collection: finished, currently reading, in stock and top picks.`,
-    canonical: path,
+    canonical: noindex ? "" : path,
+    noindex,
     image: DEFAULT_IMAGE,
     type: "profile",
     h1: name,
@@ -375,10 +404,15 @@ async function subGenrePage(pool, rawId) {
     [sg.id]
   );
   const path = `/sub-genre/${encodeURIComponent(sg.id)}`;
+  // fewer than 40 rows means we already have the full count
+  let bookCount = books.length;
+  if (bookCount >= 40) bookCount = 40;
+  const noindex = bookCount < MIN_SUBGENRE_BOOKS;
   return {
     title: `${sg.name} – similar books`,
     description: `Books in the sub-genre ${sg.name} from Christopher's paper-book collection.`,
-    canonical: path,
+    canonical: noindex ? "" : path,
+    noindex,
     image: DEFAULT_IMAGE,
     h1: sg.name,
     paragraphs: [],
