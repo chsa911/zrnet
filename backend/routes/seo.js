@@ -22,7 +22,7 @@ const DEFAULT_TITLE = `${SITE_NAME} – Turn waiting time into reading time`;
 const DEFAULT_DESCRIPTION =
   "Christophers Pages: split paperbacks into pocket sections and turn every waiting minute into reading time. My books, authors, themes and recommendations.";
 const DEFAULT_IMAGE = `${SITE}/assets/images/allgemein/hosentasche_link.jpeg`;
-const SAME_AS = ["https://www.tiktok.com/@christopherspages"];
+const SAME_AS = ["https://www.tiktok.com/@christophers_pages"];
 const API_SELF = `http://127.0.0.1:${Number(process.env.PORT || 4000)}`;
 
 // Long cache: every crawler hit on an uncached page queries the database and

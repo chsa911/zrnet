@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useI18n } from "../context/I18nContext";
  
 const SOCIALS = [
-  { key: "nav_tiktok", href: "https://www.tiktok.com/@christopherspages" },
+  { key: "nav_tiktok", href: "https://www.tiktok.com/@christophers_pages" },
 ];
 
 export default function Footer() {

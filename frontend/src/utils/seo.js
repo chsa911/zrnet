@@ -65,6 +65,16 @@ function upsertCanonical(href) {
 // nginx renders JSON-LD for the first page that is loaded (backend/routes/seo.js).
 // After client-side navigation to another page it no longer matches, so drop it.
 const SSR_PATH = typeof window !== "undefined" ? window.location.pathname : "";
+
+// The server knows things the page component doesn't (e.g. that an author page
+// is too thin to index, or which address is the canonical one). For the page
+// that was loaded from the server, keep its robots and canonical tags instead
+// of overwriting them; search engines render JavaScript and would otherwise
+// see the client's values.
+const SSR_ROBOTS =
+  typeof document !== "undefined" ? document.head.querySelector('meta[name="robots"]')?.getAttribute("content") || "" : "";
+const SSR_CANONICAL =
+  typeof document !== "undefined" ? document.head.querySelector('link[rel="canonical"]')?.getAttribute("href") || "" : "";
 function dropStaleStructuredData() {
   if (window.location.pathname === SSR_PATH) return;
   document.head.querySelectorAll("script[data-seo-ssr]").forEach((el) => el.remove());
@@ -102,13 +112,20 @@ export function useSeo({ title, description, path, image, type, noindex } = {}) 
   useEffect(() => {
     const fullTitle = title ? `${clip(title, 70)} | ${SITE_NAME}` : DEFAULT_TITLE;
     const canonicalPath = path ?? window.location.pathname;
+    const onServerPage = window.location.pathname === SSR_PATH;
+    const hideFromIndex = !!noindex || (onServerPage && /noindex/i.test(SSR_ROBOTS));
+    const canonical = hideFromIndex
+      ? ""
+      : onServerPage && SSR_CANONICAL
+        ? SSR_CANONICAL
+        : absUrl(canonicalPath);
     apply({
       title: fullTitle,
       description: clip(description || DEFAULT_DESCRIPTION),
-      canonical: noindex ? "" : absUrl(canonicalPath),
+      canonical,
       image: absUrl(image) || DEFAULT_IMAGE,
       type,
-      noindex,
+      noindex: hideFromIndex,
     });
   }, [title, description, path, image, type, noindex]);
 
