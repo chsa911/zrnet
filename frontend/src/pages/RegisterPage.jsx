@@ -52,8 +52,8 @@ export default function RegisterPage(props) {
   // is closed by the server (followup_attempt_ids)
   const followup = location.state?.followup || null;
 
-  const isStaging = import.meta.env.VITE_APP_ENV === "staging";
-  const usePwaForm = isStaging && isStandalonePwa();
+  // Phone form whenever the site runs as home-screen app (staging and prod).
+  const usePwaForm = isStandalonePwa();
 
   function handleSuccess(result) {
     if (followup) navigate(location.pathname, { replace: true, state: null });
