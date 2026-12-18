@@ -315,6 +315,7 @@ const emptyForm = {
   genre_id: "",
   sub_genre_id: "",
   year_first_published: "",
+  edition_year: "",
   action_continent: "",
   action_country: "",
   action_state: "",
@@ -552,6 +553,7 @@ export default function BookFormDesktop({
       genre_id: toStr(pick(b, ["genre_id"])),
       sub_genre_id: toStr(pick(b, ["sub_genre_id"])),
       year_first_published: toStr(pick(b, ["year_first_published", "first_publish_year"])),
+      edition_year: toStr(pick(b, ["edition_year"])),
       action_continent: toStr(pick(b, ["action_continent"])),
       action_country: toStr(pick(b, ["action_country"])),
       action_state: toStr(pick(b, ["action_state"])),
@@ -1182,6 +1184,7 @@ export default function BookFormDesktop({
         title_keyword: prev.title_keyword || kw.keyword || "",
         title_keyword_position: prev.title_keyword_position || kw.pos || "",
         pages: prev.pages || toStr(s.pages),
+        edition_year: prev.edition_year || toStr(s.edition_year),
         purchase_url: prev.purchase_url || s.purchase_url || s.purchaseUrl || s.url || "",
         original_language: ((found) =>
           !isEdit && !origLangTouchedRef.current
@@ -1324,6 +1327,7 @@ if (!isEdit && (pages == null || pages < 0)) {
       "genre_id",
       "sub_genre_id",
       "year_first_published",
+      "edition_year",
       "action_continent",
       "action_time_year",
     ];
@@ -2236,6 +2240,20 @@ select.bfd-enr-field {
               aria-label="Erscheinungsjahr"
               title="Erscheinungsjahr (Erstveröffentlichung)"
               onChange={(e) => setField("year_first_published", String(e.target.value || "").replace(/\D/g, "").slice(0, 4))}
+            />
+          </label>
+          <label className="bfd-enr-cell" style={{ flex: "1 1 4.6ch" }}>
+            <span className="bfd-enr-label">Ausgabe von</span>
+            <input
+              className="bfd-input bfd-enr-field"
+              value={v.edition_year}
+              placeholder="Ausgabe von"
+              inputMode="numeric"
+              maxLength={4}
+              disabled={busy}
+              aria-label="Ausgabe von"
+              title="Jahr dieser Ausgabe (Impressum) – nicht unbedingt die Erstveröffentlichung"
+              onChange={(e) => setField("edition_year", String(e.target.value || "").replace(/\D/g, "").slice(0, 4))}
             />
           </label>
           <label className="bfd-enr-cell" style={{ flex: "1 1 5ch" }}>

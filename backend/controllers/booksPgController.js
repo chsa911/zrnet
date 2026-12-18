@@ -435,6 +435,7 @@ sub: row.subgenre_abbr ?? row.sub_genre ?? null,
       phys_code: row.phys_code ?? null,
       year_first_published: row.year_first_published ?? null,
       first_publish_year: row.year_first_published ?? null,
+      edition_year: row.edition_year ?? null,
       width_cm: widthCm,
       height_cm: heightCm,
 
@@ -2530,6 +2531,11 @@ sub_genre_id: normalizeInt(body.sub_genre_id),
           chapters: normalizeChapters(body.chapters),
           last_word: normalizeLastWord(body.last_word),
           year_first_published: normalizeInt(body.year_first_published ?? body.first_publish_year),
+          // "Ausgabe von" (Jahr dieser Ausgabe) – nur mitschicken, wenn gesetzt,
+          // damit das Anlegen auch vor der Migration V20261218_01 funktioniert
+          ...(cols.has("edition_year") && normalizeInt(body.edition_year) != null
+            ? { edition_year: normalizeInt(body.edition_year) }
+            : {}),
           action_continent: normalizeInt(body.action_continent),
           action_country: normalizeStr(body.action_country),
           action_state: normalizeStr(body.action_state),
@@ -2892,6 +2898,7 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
       if ((body.year_first_published ?? body.first_publish_year) !== undefined) {
         updates.year_first_published = normalizeInt(body.year_first_published ?? body.first_publish_year);
       }
+      if (body.edition_year !== undefined && cols.has("edition_year")) updates.edition_year = normalizeInt(body.edition_year);
       if (body.action_continent !== undefined) updates.action_continent = normalizeInt(body.action_continent);
       if (body.action_country !== undefined) updates.action_country = normalizeStr(body.action_country);
       if (body.action_state !== undefined) updates.action_state = normalizeStr(body.action_state);
@@ -3224,6 +3231,7 @@ if (
       if ((body.year_first_published ?? body.first_publish_year) !== undefined) {
         updates.year_first_published = normalizeInt(body.year_first_published ?? body.first_publish_year);
       }
+      if (body.edition_year !== undefined && cols.has("edition_year")) updates.edition_year = normalizeInt(body.edition_year);
       if (body.action_continent !== undefined) updates.action_continent = normalizeInt(body.action_continent);
       if (body.action_country !== undefined) updates.action_country = normalizeStr(body.action_country);
       if (body.action_state !== undefined) updates.action_state = normalizeStr(body.action_state);
@@ -3635,6 +3643,7 @@ if ((patch.sub_genre_abbr ?? patch.subgenre_abbr) !== undefined) {
       if ((patch.year_first_published ?? patch.first_publish_year) !== undefined) {
         updates.year_first_published = normalizeInt(patch.year_first_published ?? patch.first_publish_year);
       }
+      if (patch.edition_year !== undefined && cols.has("edition_year")) updates.edition_year = normalizeInt(patch.edition_year);
       if (patch.action_continent !== undefined) updates.action_continent = normalizeInt(patch.action_continent);
       if (patch.action_country !== undefined) updates.action_country = normalizeStr(patch.action_country);
       if (patch.action_state !== undefined) updates.action_state = normalizeStr(patch.action_state);

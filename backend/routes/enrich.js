@@ -5,6 +5,7 @@ const {
   cleanPublisher,
   resolvePublisher,
   guessPublisherByPrefix,
+  editionYear,
 } = require("../services/isbnSources");
 
 function getPool(req) {
@@ -188,6 +189,7 @@ async function fromGoogle(n) {
     publisher: it.publisher || null,
     pages: Number.isFinite(it.pageCount) ? it.pageCount : null,
     language: it.language || null,
+    edition_year: editionYear(it.publishedDate),
   };
 }
 
@@ -207,6 +209,7 @@ async function fromOpenLibrary(n) {
     publisher: publishers[0] || null,
     pages: Number.isFinite(k.number_of_pages) ? k.number_of_pages : null,
     language: null,
+    edition_year: editionYear(k.publish_date),
   };
 }
 
@@ -420,6 +423,8 @@ router.get("/lookup", async (req, res, next) => {
     const subtitle = meta?.subtitle_display || dnb?.subtitle || null;
     const authorDisplay = pickFirst(meta?.author_name_display, dnb?.authors?.[0], g?.authors?.[0], ol?.authors?.[0]);
     const pages = meta?.pages ?? dnb?.pages ?? g?.pages ?? ol?.pages ?? null;
+    // "Ausgabe von": Jahr dieser Ausgabe laut DNB/Google/Open Library (nicht die Erstveröffentlichung)
+    const editionYearFound = dnb?.edition_year ?? g?.edition_year ?? ol?.edition_year ?? null;
     const lang = pickFirst(meta?.original_language, g?.language, ol?.language);
 
     // Verlag: gefundenen Namen auf einen vorhandenen Verlag abbilden (Kürzel + Anzeigename),
@@ -491,6 +496,7 @@ router.get("/lookup", async (req, res, next) => {
       publisher_source: publisherSource,
 
       pages,
+      edition_year: editionYearFound,
       purchase_url: meta?.purchase_url || purchase?.best?.url || null,
       original_language: lang,
       title_keyword: title,

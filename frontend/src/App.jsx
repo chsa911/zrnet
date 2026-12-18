@@ -29,6 +29,11 @@ const SubGenrePage = lazy(() => import("./pages/SubGenrePage"));
 const KeywordPage = lazy(() => import("./pages/KeywordPage"));
 const CoachingPage = lazy(() => import("./pages/CoachingPage"));
 const ReadingDiaryPage = lazy(() => import("./pages/ReadingDiaryPage"));
+// Live-Ansicht für TikTok LIVE Studio (ohne Seitenrahmen, nur Admin)
+const LivePage = lazy(() => import("./pages/LivePage"));
+const LiveControlPage = lazy(() => import("./pages/LiveControlPage"));
+const LiveBoxPage = lazy(() => import("./pages/LiveBoxPage"));
+const LiveImportPage = lazy(() => import("./pages/LiveImportPage"));
 
 // Admin-only widgets shown on every admin page
 const ActivitiesToday = lazy(() => import("./components/ActivitiesToday"));
@@ -163,6 +168,12 @@ export default function App() {
   return (
     <Suspense fallback={null}>
     <Routes>
+      {/* Live-Ansicht ohne Header/Footer, damit sie sauber in LIVE Studio passt */}
+      <Route path="/live" element={<RequireAdmin><LivePage /></RequireAdmin>} />
+      <Route path="/live/control" element={<RequireAdmin><LiveControlPage /></RequireAdmin>} />
+      <Route path="/live/box" element={<RequireAdmin><LiveBoxPage /></RequireAdmin>} />
+      <Route path="/live/import" element={<RequireAdmin><LiveImportPage /></RequireAdmin>} />
+
       {/* ✅ Make the layout route explicit */}
       <Route path="/" element={<Layout />}>
         <Route index element={<Home />} />

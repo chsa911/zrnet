@@ -342,6 +342,7 @@ function initialStateFromBook(b = {}) {
     subtitle_display: toStr(b.subtitle_display),
     publisher_name_display: toStr(b.publisher_name_display),
     pages: toStr(b.pages),
+    edition_year: toStr(b.edition_year),
     page_num_pos: toStr(b.page_num_pos),
     chapters: toStr(b.chapters),
     last_word: toStr(b.last_word),
@@ -581,6 +582,7 @@ export default function BookFormStagingPwa({
         title_display: prev.title_display || toStr(s.title_display || s.title),
         subtitle_display: prev.subtitle_display || toStr(s.subtitle_display),
         pages: prev.pages || toStr(s.pages),
+        edition_year: prev.edition_year || toStr(s.edition_year),
         name_display:
           prev.name_display ||
           toStr(
@@ -796,6 +798,10 @@ export default function BookFormStagingPwa({
 
     const pageCount = parseIntOrNull(v.pages);
     if (pageCount !== null) payload.pages = pageCount;
+
+    // "Ausgabe von": Jahr dieser Ausgabe (aus dem ISBN-Lookup oder vom Impressum)
+    const editionYear = parseIntOrNull(v.edition_year);
+    if (editionYear !== null) payload.edition_year = editionYear;
 
     const nullableStrings = [
       "author_firstname",
@@ -1202,6 +1208,19 @@ export default function BookFormStagingPwa({
               value={v.pages}
               onChange={(e) => setField("pages", e.target.value)}
               placeholder="320"
+            />
+          </label>
+          <label style={{ display: "grid", gap: 6, maxWidth: 160 }}>
+            <span>Ausgabe von</span>
+            <input
+              className="zr-input"
+              type="text"
+              inputMode="numeric"
+              maxLength={4}
+              value={v.edition_year}
+              onChange={(e) => setField("edition_year", String(e.target.value || "").replace(/\D/g, "").slice(0, 4))}
+              placeholder="1981"
+              title="Jahr dieser Ausgabe (Impressum) – nicht unbedingt die Erstveröffentlichung"
             />
           </label>
         </div>

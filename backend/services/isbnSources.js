@@ -122,7 +122,19 @@ function parseDnbRecord(xml) {
     publisher: pickDnbPublisher(xmlAll(rec, "dc:publisher")),
     pages: Number((xmlAll(rec, "dc:format").join(" ").match(/(\d+)\s*S(eiten|\.)/) || [])[1]) || null,
     language: xmlAll(rec, "dc:language")[0] || null,
+    // Jahr DIESER Ausgabe (nicht unbedingt die Erstveröffentlichung)
+    edition_year: editionYear(xmlAll(rec, "dc:date").join(" ")),
   };
+}
+
+// erstes plausibles Jahr (1450–nächstes Jahr) aus einem Datums-String, sonst null
+function editionYear(s) {
+  const max = new Date().getFullYear() + 1;
+  for (const m of String(s || "").matchAll(/(?<!\d)(1[4-9]\d\d|20\d\d)(?!\d)/g)) {
+    const y = Number(m[1]);
+    if (y >= 1450 && y <= max) return y;
+  }
+  return null;
 }
 
 async function fromDNB(n, ms = 4000) {
@@ -276,5 +288,5 @@ function isbnVariants(...inputs) {
 module.exports = {
   isbnVariants,
   norm, splitTitle, cleanPerson, authorsFromResponsibility, cleanPublisher, pickDnbPublisher,
-  parseDnbRecord, fromDNB, pnorm, findPublisher, resolvePublisher, isbnPublisherPrefix, guessPublisherByPrefix,
+  parseDnbRecord, fromDNB, editionYear, pnorm, findPublisher, resolvePublisher, isbnPublisherPrefix, guessPublisherByPrefix,
 };

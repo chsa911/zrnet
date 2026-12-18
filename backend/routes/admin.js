@@ -928,6 +928,248 @@
         return res.json(result);
       });
 
+      /* -------------------- live view (TikTok-LIVE) -------------------- */
+
+      // Live-Warteschlange für TikTok-LIVE:
+      //   /live          (Live-Ansicht, in LIVE Studio als Fensterquelle)
+      //   /live/control  (Steuerseite am Handy/zweiten Tab, wird nicht gestreamt)
+      //
+      // Warteschlange = Bücher mit Cover-Upload (raw.capture.coverUploadedAt) ab einem
+      // Startdatum, die noch im Lager sind (reading_status = in_stock) und keinen offenen
+      // Barcode haben – ältester Upload zuerst. Wird ein Buch registriert (Barcode -> in_progress)
+      // oder als "Müll" auf abandoned gesetzt, fällt es heraus und das nächste erscheint.
+      //
+      // Was im Live aufgedeckt ist (Jahr, Geschichte aus dem Kommentar), liegt nur im Speicher
+      // des Servers: /live/state fragt die Datenbank nicht ab (Neon darf schlafen) und ist
+      // nach einem Neustart einfach "verdeckt". Pro Buch: neues Buch = wieder verdeckt.
+      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+      const liveState = {
+        since: null, // "YYYY-MM-DD" (Europe/Berlin); null = letzte 7 Tage
+        yearBookId: null, // Jahr dieses Buchs ist aufgedeckt
+        storyBookId: null, // Geschichte dieses Buchs ist eingeblendet
+        storyText: "",
+        skipped: [], // "Später": nur Reihenfolge, kein Status – ans Ende der Warteschlange
+        at: 0,
+      };
+      const publicState = () => ({
+        since: liveState.since,
+        yearBookId: liveState.yearBookId,
+        storyBookId: liveState.storyBookId,
+        storyText: liveState.storyText,
+        skipped: liveState.skipped.length,
+        at: liveState.at,
+      });
+
+      router.get("/live/state", (_req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        res.json(publicState());
+      });
+
+      // POST /api/admin/live/reveal  { bookId, what: "year"|"story", show: true|false }
+      router.post("/live/reveal", async (req, res) => {
+        const what = String(req.body?.what || "");
+        const show = req.body?.show === true;
+        const bookId = String(req.body?.bookId || "").trim().toLowerCase();
+        if (!["year", "story"].includes(what)) return res.status(400).json({ error: "invalid_what" });
+        if (show && !UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
+
+        if (what === "year") {
+          liveState.yearBookId = show ? bookId : null;
+        } else if (!show) {
+          liveState.storyBookId = null;
+          liveState.storyText = "";
+        } else {
+          const pool = req.app.get("pgPool");
+          if (!pool) return res.status(500).json({ error: "pgPool missing" });
+          try {
+            const { rows } = await pool.query(`SELECT comment FROM public.books WHERE id = $1::uuid`, [bookId]);
+            if (!rows.length) return res.status(404).json({ error: "book_not_found" });
+            const text = String(rows[0].comment || "").trim();
+            if (!text) {
+              return res.status(422).json({ error: "no_story", message: "Zu diesem Buch gibt es keinen Kommentar." });
+            }
+            liveState.storyBookId = bookId;
+            liveState.storyText = text;
+          } catch (e) {
+            console.error("POST /api/admin/live/reveal error", e);
+            return res.status(500).json({ error: "live_reveal_failed" });
+          }
+        }
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/later  { bookId }  – Buch ans Ende der Warteschlange ("Später")
+      //      /api/admin/live/later  { reset: true } – alle wieder in Upload-Reihenfolge
+      // Ändert keine Buchdaten; liegt nur im Server-Speicher (Neustart = Upload-Reihenfolge).
+      router.post("/live/later", (req, res) => {
+        if (req.body?.reset === true) {
+          liveState.skipped = [];
+        } else {
+          const bookId = String(req.body?.bookId || "").trim().toLowerCase();
+          if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
+          liveState.skipped = liveState.skipped.filter((x) => x !== bookId).concat(bookId);
+        }
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/queue  { since: "YYYY-MM-DD" | null }
+      router.post("/live/queue", (req, res) => {
+        const since = req.body?.since == null || req.body.since === "" ? null : String(req.body.since);
+        if (since !== null && !/^\d{4}-\d{2}-\d{2}$/.test(since)) {
+          return res.status(400).json({ error: "invalid_since" });
+        }
+        liveState.since = since;
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // WHERE-Teil der Warteschlange (gemeinsam für /live/current und /live/box)
+      function liveQueueSql() {
+        const UP = `(b.raw->'capture'->>'coverUploadedAt')`;
+        const sinceSql = liveState.since
+          ? `($1::date::timestamp AT TIME ZONE 'Europe/Berlin')`
+          : `(now() - interval '7 days')`;
+        const params = liveState.since ? [liveState.since] : [];
+        params.push(liveState.skipped);
+        const skipIdx = params.length;
+        return {
+          UP,
+          params,
+          // übersprungene Bücher ("Später") ans Ende, sonst ältester Upload zuerst
+          ORDER: `(b.id::text = ANY($${skipIdx}::text[])) ASC, (${UP})::timestamptz ASC, b.id`,
+          QUEUE: `
+          FROM public.books b
+          WHERE ${UP} IS NOT NULL
+            AND (${UP})::timestamptz >= ${sinceSql}
+            AND b.reading_status::text = 'in_stock'
+            AND NOT EXISTS (
+              SELECT 1 FROM public.barcode_assignments ba
+              WHERE ba.book_id = b.id AND ba.freed_at IS NULL
+            )`,
+        };
+      }
+
+      // GET /api/admin/live/box – alle Bücher der Warteschlange in Live-Reihenfolge
+      // (zum Packen der Kiste: Nr. 1 kommt zuerst dran). Höchstens 200.
+      //   ?full=1 liefert zusätzlich ISBN, Verlag, Jahre und Kommentar (Export für die Recherche).
+      router.get("/live/box", async (req, res) => {
+        const pool = req.app.get("pgPool");
+        if (!pool) return res.status(500).json({ error: "pgPool missing" });
+        const { UP, QUEUE, ORDER, params } = liveQueueSql();
+        try {
+          const { rows } = await pool.query(
+            `
+            SELECT b.id::text AS id,
+              COALESCE(NULLIF(b.title_display, ''), NULLIF(b.title_keyword, '')) AS title,
+              (SELECT a.name_display FROM public.authors a WHERE a.id = b.author_id) AS author,
+              (SELECT COALESCE(NULLIF(p.name_display, ''), p.name) FROM public.publishers p WHERE p.id = b.publisher_id) AS publisher,
+              NULLIF(b.subtitle_display, '') AS subtitle,
+              b.isbn13, b.isbn10,
+              b.pages,
+              to_jsonb(b)->>'year_first_published' AS year_first_published,
+              to_jsonb(b)->>'edition_year' AS edition_year,
+              b.comment,
+              ${UP} AS uploaded_at
+            ${QUEUE}
+            ORDER BY ${ORDER}
+            LIMIT 200
+            `,
+            params
+          );
+          res.setHeader("Cache-Control", "no-store");
+          return res.json({
+            since: liveState.since,
+            items: rows.map((r, i) => ({
+              nr: i + 1,
+              id: r.id,
+              later: liveState.skipped.includes(r.id),
+              title: r.title || null,
+              author: r.author || null,
+              pages: r.pages ?? null,
+              ...(req.query.full === "1"
+                ? {
+                    subtitle: r.subtitle || null,
+                    publisher: r.publisher || null,
+                    isbn13: r.isbn13 || null,
+                    isbn10: r.isbn10 || null,
+                    year_first_published: r.year_first_published ? Number(r.year_first_published) : null,
+                    edition_year: r.edition_year ? Number(r.edition_year) : null,
+                    comment: r.comment || null,
+                  }
+                : {}),
+              uploadedAt: r.uploaded_at,
+              cover: `/uploads/covers/normalized/${r.id}-home.jpg?v=${Date.parse(r.uploaded_at) || 0}`,
+            })),
+          });
+        } catch (e) {
+          console.error("GET /api/admin/live/box error", e);
+          return res.status(500).json({ error: "live_box_failed" });
+        }
+      });
+
+      // GET /api/admin/live/current  – erstes Buch der Warteschlange + Anzahl
+      //   ?control=1 liefert zusätzlich den Kommentar (nur für die Steuerseite)
+      router.get("/live/current", async (req, res) => {
+        const pool = req.app.get("pgPool");
+        if (!pool) return res.status(500).json({ error: "pgPool missing" });
+        const { UP, QUEUE, ORDER, params } = liveQueueSql();
+        try {
+          const { rows } = await pool.query(
+            `
+            SELECT
+              b.id::text AS id,
+              COALESCE(NULLIF(b.title_display, ''), NULLIF(b.title_keyword, '')) AS title,
+              NULLIF(b.subtitle_display, '') AS subtitle,
+              a.name_display AS author,
+              COALESCE(NULLIF(p.name_display, ''), NULLIF(p.name, '')) AS publisher,
+              b.pages,
+              to_jsonb(b)->>'year_first_published' AS year,
+              to_jsonb(b)->>'edition_year' AS edition_year,
+              b.comment,
+              ${UP} AS uploaded_at
+            FROM public.books b
+            LEFT JOIN public.authors a ON a.id = b.author_id
+            LEFT JOIN public.publishers p ON p.id = b.publisher_id
+            WHERE b.id = (SELECT b.id ${QUEUE} ORDER BY ${ORDER} LIMIT 1)
+            `,
+            params
+          );
+          // count braucht den Später-Parameter nicht, Postgres verlangt aber alle $n
+          const { rows: cnt } = await pool.query(
+            `SELECT count(*)::int AS n ${QUEUE} AND (cardinality($${params.length}::text[]) >= 0)`,
+            params
+          );
+          const r = rows[0];
+          const v = r?.uploaded_at ? Date.parse(r.uploaded_at) || 0 : 0;
+          res.setHeader("Cache-Control", "no-store");
+          return res.json({
+            book: r
+              ? {
+                  id: r.id,
+                  title: r.title || null,
+                  subtitle: r.subtitle || null,
+                  author: r.author || null,
+                  publisher: r.publisher || null,
+                  pages: r.pages ?? null,
+                  year: r.year || null,
+                  editionYear: r.edition_year || null,
+                  // Kommentar nur für die Steuerseite, nie für die Live-Ansicht
+                  ...(req.query.control === "1" ? { comment: r.comment || "" } : {}),
+                  uploadedAt: r.uploaded_at,
+                  cover: `/uploads/covers/normalized/${r.id}.jpg?v=${v}`,
+                }
+              : null,
+            remaining: cnt[0]?.n ?? 0,
+            since: liveState.since,
+          });
+        } catch (e) {
+          console.error("GET /api/admin/live/current error", e);
+          return res.status(500).json({ error: "live_current_failed" });
+        }
+      });
+
       /* -------------------- stock history (Bestandsverlauf) -------------------- */
 
       // GET /api/admin/stock/history?bucket=day|week|month
