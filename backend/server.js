@@ -125,7 +125,7 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
       }
       // Neue Autoren automatisch mit Wikidata abgleichen (nur sichere Treffer)
       try {
-        require("./jobs/enrichNewAuthors").start({ pool });
+        if (process.env.ENRICH_AUTHORS !== "off") require("./jobs/enrichNewAuthors").start({ pool });
       } catch (e) {
         console.error("[server] enrichNewAuthors failed to start", e);
       }
