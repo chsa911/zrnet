@@ -551,8 +551,9 @@ async function start({ pool, port }) {
     const t = setTimeout(() => rebuild().catch(() => {}), 15 * 1000);
     if (typeof t.unref === "function") t.unref();
   }
-  cron.schedule("30 4 * * *", () => rebuild().catch(() => {}), { timezone: "Europe/Berlin" });
-  console.log("🔒 publicSnapshot: visitors are served from the snapshot only (rebuild daily 04:30 Europe/Berlin)");
+  const plan = process.env.SNAPSHOT_CRON || "30 4 * * *";
+  if (plan !== "off") cron.schedule(plan, () => rebuild().catch(() => {}), { timezone: "Europe/Berlin" });
+  console.log("🔒 publicSnapshot: visitors are served from the snapshot only (rebuild: " + plan + ", Europe/Berlin)");
 }
 
 module.exports = { middleware, start, rebuild, refreshPages, status, scheduleBookRefresh, canonicalKey, _internal: { linksOf, isPublicDataPath } };
