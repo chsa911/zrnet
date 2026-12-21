@@ -316,6 +316,7 @@ const emptyForm = {
   sub_genre_id: "",
   year_first_published: "",
   edition_year: "",
+  purchase_price: "",
   action_continent: "",
   action_country: "",
   action_state: "",
@@ -487,6 +488,28 @@ function CoverPreview({ id, src: srcProp }) {
   );
 }
 
+// Was ein Buch "live-fähig" macht ("Vorbereiten fürs Live"): erst wenn alles da ist,
+// kann vorbereitet werden. Titel, Autor, Verlag, Seiten sind wie bisher Pflicht;
+// Preis und "Ausgabe von" (Jahr dieses Exemplars laut Impressum) brauchen Preis- und
+// Jahres-Roulette. Das Ersterscheinungsjahr wird recherchiert, wenn es mit vertretbarem
+// Aufwand geht – es ist ein Hinweis (soft), blockiert aber nicht.
+// Gleiche Regel im Backend (booksPgController, prepare_only).
+function liveReadiness(v) {
+  const str = (x) => String(x ?? "").trim();
+  const pages = str(v.pages);
+  const price = Number(str(v.purchase_price).replace(/\s|€/g, "").replace(",", "."));
+  const year = (x) => /^\d{4}$/.test(str(x));
+  return [
+    { key: "title", label: "Titel", ok: !!str(v.title_display) },
+    { key: "author", label: "Autor", ok: !!(str(v.author_id) || str(v.author_lastname) || str(v.name_display)) },
+    { key: "publisher", label: "Verlag", ok: !!(str(v.publisher_id) || str(v.publisher_name_display)) },
+    { key: "pages", label: "Seiten", ok: /^\d+$/.test(pages) },
+    { key: "price", label: "Preis", ok: !!str(v.purchase_price) && Number.isFinite(price) && price >= 0 },
+    { key: "edition", label: "Ausgabe von", ok: year(v.edition_year) },
+    { key: "first", label: "Ersterscheinungsjahr (wenn möglich)", ok: year(v.year_first_published), soft: true },
+  ];
+}
+
 export default function BookFormDesktop({
   mode = "create",
   bookId,
@@ -554,6 +577,7 @@ export default function BookFormDesktop({
       sub_genre_id: toStr(pick(b, ["sub_genre_id"])),
       year_first_published: toStr(pick(b, ["year_first_published", "first_publish_year"])),
       edition_year: toStr(pick(b, ["edition_year"])),
+      purchase_price: b?.purchase_price != null ? String(b.purchase_price).replace(".", ",") : "",
       action_continent: toStr(pick(b, ["action_continent"])),
       action_country: toStr(pick(b, ["action_country"])),
       action_state: toStr(pick(b, ["action_state"])),
@@ -747,6 +771,14 @@ export default function BookFormDesktop({
   }, [isEdit, defaultGenreId, v.genre_id, v.sub_genre_id]);
   const [existingMatches, setExistingMatches] = useState([]);
   const [existingMatch, setExistingMatch] = useState(null);
+  // Ein Knopf, zwei Wege für ein hochgeladenes Buch (in_stock):
+  //   Breite eingetragen -> wie bisher registrieren: Barcode, in_progress
+  //   Breite leer        -> "fürs Live": nur ergänzen, bleibt in_stock, live_ready_at wird gesetzt;
+  //                         Breite + Barcode erst im Live nach dem Entfernen des Covers.
+  const canPrepare = !isEdit && !!existingMatch?.id && existingMatch?.reading_status === "in_stock";
+  const prepareMode = canPrepare && !String(v.width_cm || "").trim();
+  const liveCheck = liveReadiness(v);
+  const liveReady = liveCheck.every((c) => c.ok || c.soft);
   const [hoveredMatch, setHoveredMatch] = useState(null);
   // in_stock books with the same title AND author (independent of page count)
   const [titleAuthorMatches, setTitleAuthorMatches] = useState([]);
@@ -1211,7 +1243,8 @@ export default function BookFormDesktop({
 
   function buildPayload() {
     const payload = {};
-    if (!isEdit) payload.assign_barcode = !!assignBarcode;
+    const prepare = prepareMode;
+    if (!isEdit && !prepare) payload.assign_barcode = !!assignBarcode;
 
     const finalBarcode = String(v.barcode || "").trim();
     const wCm = parseFloatOrNull(v.width_cm);
@@ -1224,20 +1257,37 @@ if (!isEdit && (pages == null || pages < 0)) {
 }
     // Registrierung (nicht Wishlist): Pflichtfelder. Höhe, Position der
     // Seitenzahl, Kapitel und letztes Wort werden nicht mehr abgefragt.
+    if (prepare && !liveReady) {
+      throw new Error(`Noch nicht live-fähig, es fehlt: ${liveCheck.filter((c) => !c.ok && !c.soft).map((c) => c.label).join(", ")}.`);
+    }
     if (!isEdit && createReadingStatus !== "wishlist") {
       const missing = [];
       if (!String(v.title_display || "").trim()) missing.push("Titel");
       if (!String(v.author_id || "").trim() && !String(v.author_lastname || "").trim() && !String(v.name_display || "").trim()) missing.push("Autor");
       if (!String(v.publisher_id || "").trim() && !String(v.publisher_name_display || "").trim()) missing.push("Verlag");
-      if (!(parseFloatOrNull(v.width_cm) > 0)) missing.push("Breite");
+      if (!prepare && !(parseFloatOrNull(v.width_cm) > 0)) missing.push("Breite");
       if (missing.length) throw new Error(`Pflichtfelder fehlen: ${missing.join(", ")}.`);
     }
-    if (!isEdit && assignBarcode && !finalBarcode) {
+    if (!isEdit && !prepare && assignBarcode && !finalBarcode) {
       if (!(wCm > 0)) throw new Error("Breite oder BookCode nötig.");
     }
 
-    if (!lockBarcode && !isEdit && assignBarcode && finalBarcode) payload.barcode = finalBarcode;
-    if (wCm !== null) payload.width_cm = wCm;
+    if (!prepare && !lockBarcode && !isEdit && assignBarcode && finalBarcode) payload.barcode = finalBarcode;
+    if (!prepare && wCm !== null) payload.width_cm = wCm;
+    if (prepare) payload.prepare_only = true;
+
+    // Kaufpreis (Flohmarkt) für das Preis-Roulette im Live, z. B. "0,50"
+    {
+      const raw = String(v.purchase_price ?? "").trim();
+      const prevRaw = String(initial.purchase_price ?? "").trim();
+      if (raw) {
+        const n = Number(raw.replace(/\s|€/g, "").replace(",", "."));
+        if (!Number.isFinite(n) || n < 0 || n > 99999) throw new Error("Preis: z. B. 0,50 oder 2");
+        if (!isEdit || raw !== prevRaw) payload.purchase_price = Math.round(n * 100) / 100;
+      } else if (isEdit && prevRaw) {
+        payload.purchase_price = null;
+      }
+    }
 
     {
       const dd = String(v.author_death_date || "").trim();
@@ -1458,7 +1508,9 @@ if (!isEdit && (pages == null || pages < 0)) {
       if (payload.landscape_ids || payload.time_era_ids || payload.keywords || payload.action_place_fictional || payload.action_city) setPlaceListsTick((n) => n + 1);
       onSuccess?.({ payload, saved });
 
-      let successMsg = payload.draft_id
+      let successMsg = payload.prepare_only
+        ? "Vorbereitet fürs Live ✔ – Breite und Barcode kommen im Live nach dem Entfernen des Covers."
+        : payload.draft_id
         ? existingMatch?.reading_status === "wishlist"
           ? "Wunschlisten-Buch übernommen – das Buch ist jetzt da ✔"
           : "Vorhandenes Buch aktualisiert ✔"
@@ -1826,6 +1878,11 @@ if (!isEdit && (pages == null || pages < 0)) {
   padding: 0 0.2em;
 }
 
+.bfd-livecheck { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; padding: 6px 8px; border-radius: 8px; background: #f6f4ee; }
+.bfd-livecheck .is-ok { color: #1f7a45; }
+.bfd-livecheck .is-miss { color: #b3261e; font-weight: 700; }
+.bfd-livecheck .is-soft { color: #8a6d1d; }
+.bfd-livecheck i { flex-basis: 100%; color: #666; font-size: 12px; }
 .bfd-btn-primary {
   flex: 1 1 100%;
   width: 100%;
@@ -2254,6 +2311,20 @@ select.bfd-enr-field {
               aria-label="Ausgabe von"
               title="Jahr dieser Ausgabe (Impressum) – nicht unbedingt die Erstveröffentlichung"
               onChange={(e) => setField("edition_year", String(e.target.value || "").replace(/\D/g, "").slice(0, 4))}
+            />
+          </label>
+          <label className="bfd-enr-cell" style={{ flex: "1 1 4.6ch" }}>
+            <span className="bfd-enr-label">Preis €</span>
+            <input
+              className="bfd-input bfd-enr-field"
+              value={v.purchase_price}
+              placeholder="0,50"
+              inputMode="decimal"
+              maxLength={8}
+              disabled={busy}
+              aria-label="Kaufpreis in Euro"
+              title="Was das Buch auf dem Flohmarkt gekostet hat – für das Preis-Roulette im Live"
+              onChange={(e) => setField("purchase_price", String(e.target.value || "").replace(/[^\d,.]/g, "").slice(0, 8))}
             />
           </label>
           <label className="bfd-enr-cell" style={{ flex: "1 1 5ch" }}>
@@ -2886,6 +2957,8 @@ select.bfd-enr-field {
     <span className="bfd-top-fill">
       {isEdit
         ? (String(v.barcode || "").trim() ? <BookCodeVisual code={String(v.barcode).trim()} /> : "")
+        : prepareMode
+        ? "Ohne Breite = fürs Live (Barcode im Live) · mit Breite = Barcode sofort"
         : barcodePreviewLoading
         ? "Prüfe…"
         : barcodePreview?.candidate
@@ -2953,8 +3026,38 @@ select.bfd-enr-field {
 
 
       <div className="bfd-row">
-        <button className="bfd-btn bfd-btn-primary" disabled={busy} type="submit">
-          {busy ? "…" : existingMatch?.id ? "Ausgewähltes Buch registrieren" : submitLabel}
+        {prepareMode ? (
+          <div className="bfd-livecheck" role="status" aria-label="Live-fähig?">
+            <b>{liveReady ? "Live-fähig ✔" : "Für das Live fehlt noch:"}</b>
+            {liveCheck.map((c) => (
+              <span key={c.key} className={c.ok ? "is-ok" : c.soft ? "is-soft" : "is-miss"}>
+                {c.ok ? "✓" : c.soft ? "○" : "✗"} {c.label}
+              </span>
+            ))}
+            <i>Schnell ohne Live? Breite eintragen → Barcode sofort.</i>
+          </div>
+        ) : null}
+        <button
+          className="bfd-btn bfd-btn-primary"
+          disabled={busy || (prepareMode && !liveReady)}
+          type="submit"
+          title={
+            prepareMode
+              ? "Ohne Breite: Daten speichern, kein Barcode – das Buch kommt in die Live-Kiste"
+              : canPrepare
+              ? "Mit Breite: wie bisher registrieren, Barcode wird sofort vergeben"
+              : undefined
+          }
+        >
+          {busy
+            ? "…"
+            : prepareMode
+            ? "Speichern fürs Live"
+            : canPrepare
+            ? "Speichern + Barcode"
+            : existingMatch?.id
+            ? "Ausgewähltes Buch registrieren"
+            : submitLabel}
         </button>
 
         <button

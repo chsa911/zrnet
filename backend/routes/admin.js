@@ -944,11 +944,15 @@
       // nach einem Neustart einfach "verdeckt". Pro Buch: neues Buch = wieder verdeckt.
       const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
       const liveState = {
-        since: null, // "YYYY-MM-DD" (Europe/Berlin); null = letzte 7 Tage
+        since: null, // "YYYY-MM-DD" (Europe/Berlin); null = alle fürs Live vorbereiteten Bücher
         yearBookId: null, // Jahr dieses Buchs ist aufgedeckt
         storyBookId: null, // Geschichte dieses Buchs ist eingeblendet
         storyText: "",
         skipped: [], // "Später": nur Reihenfolge, kein Status – ans Ende der Warteschlange
+        roulette: null, // Roulette: { bookId, kind: "price"|"year", segs, target, dur, jitter, at }
+        celebrate: null, // Feuerwerk: { name, at }
+        reading: null, // Probelesen: { bookId, minutes, at }
+        result: null, // Entscheidung: { kind: "keep"|"trash", bookId, title, author, cover, barcode, at }
         at: 0,
       };
       const publicState = () => ({
@@ -957,6 +961,10 @@
         storyBookId: liveState.storyBookId,
         storyText: liveState.storyText,
         skipped: liveState.skipped.length,
+        roulette: liveState.roulette,
+        celebrate: liveState.celebrate,
+        reading: liveState.reading,
+        result: liveState.result,
         at: liveState.at,
       });
 
@@ -999,6 +1007,107 @@
         return res.json(publicState());
       });
 
+      // POST /api/admin/live/roulette  { bookId, kind: "price"|"year", segs: [...], target, dur }  – Scheibe drehen
+      //      /api/admin/live/roulette  { stop: true }                                  – Scheibe ausblenden
+      // Die Live-Ansicht dreht die Scheibe dur Sekunden und hält auf segs[target] (dem echten Preis).
+      router.post("/live/roulette", (req, res) => {
+        if (req.body?.stop === true) {
+          liveState.roulette = null;
+          liveState.at = Date.now();
+          return res.json(publicState());
+        }
+        const bookId = String(req.body?.bookId || "").trim().toLowerCase();
+        const segs = Array.isArray(req.body?.segs)
+          ? req.body.segs.map((x) => String(x ?? "").trim().slice(0, 12)).filter(Boolean)
+          : [];
+        const target = Number(req.body?.target);
+        const dur = Math.min(45, Math.max(5, Number(req.body?.dur) || 15));
+        if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
+        if (segs.length < 4 || segs.length > 16) return res.status(400).json({ error: "segs_4_to_16" });
+        if (!Number.isInteger(target) || target < 0 || target >= segs.length) {
+          return res.status(400).json({ error: "invalid_target" });
+        }
+        const at = Date.now();
+        const kind = req.body?.kind === "year" ? "year" : "price";
+        liveState.roulette = { bookId, kind, segs, target, dur, jitter: Math.random() - 0.5, at };
+        liveState.at = at;
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/celebrate  { name? }  – Feuerwerk in der Live-Ansicht ("Richtig geraten!")
+      router.post("/live/celebrate", (req, res) => {
+        const name = String(req.body?.name ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+        liveState.celebrate = { name, at: Date.now() };
+        liveState.at = liveState.celebrate.at;
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/read  { bookId, minutes }  – Probelesen starten (Uhr im Live)
+      //                           { stop: true }       – Probelesen beenden
+      router.post("/live/read", (req, res) => {
+        const b = req.body || {};
+        if (b.stop) {
+          liveState.reading = null;
+        } else {
+          const bookId = String(b.bookId || "").trim();
+          if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_book_id" });
+          const minutes = Math.min(30, Math.max(0, Math.round(Number(b.minutes) || 0))); // 0 = ohne Uhr
+          liveState.reading = { bookId, minutes, at: Date.now() };
+        }
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/result  { bookId, kind: "keep"|"trash" }
+      //   Nach der Entscheidung zeigt die Live-Ansicht ein paar Sekunden "Behalten ✔ + Barcode"
+      //   bzw. "Aussortiert ✗". Das Buch ist dann schon aus der Warteschlange (in_progress bzw.
+      //   abandoned), deshalb wird hier ein Schnappschuss (Titel, Cover, Barcode) gespeichert.
+      //   Der Barcode kommt aus der Datenbank, nicht vom Handy.
+      router.post("/live/result", async (req, res) => {
+        const pool = req.app.get("pgPool");
+        if (!pool) return res.status(500).json({ error: "pgPool missing" });
+        const bookId = String(req.body?.bookId || "").trim();
+        const kind = req.body?.kind === "keep" ? "keep" : req.body?.kind === "trash" ? "trash" : null;
+        if (!UUID_RE.test(bookId) || !kind) return res.status(400).json({ error: "invalid_input" });
+        try {
+          const { rows } = await pool.query(
+            `
+            SELECT b.id::text AS id, b.reading_status::text AS status,
+              COALESCE(NULLIF(b.title_display, ''), NULLIF(b.title_keyword, '')) AS title,
+              (SELECT a.name_display FROM public.authors a WHERE a.id = b.author_id) AS author,
+              (b.raw->'capture'->>'coverUploadedAt') AS uploaded_at,
+              (SELECT ba.barcode FROM public.barcode_assignments ba
+                WHERE ba.book_id = b.id AND ba.freed_at IS NULL
+                ORDER BY ba.assigned_at DESC NULLS LAST LIMIT 1) AS barcode
+            FROM public.books b WHERE b.id = $1::uuid
+            `,
+            [bookId]
+          );
+          const r = rows[0];
+          if (!r) return res.status(404).json({ error: "not_found" });
+          const expected = kind === "keep" ? "in_progress" : "abandoned";
+          if (r.status !== expected) {
+            return res.status(409).json({ error: "status_mismatch", message: `Buch ist "${r.status}", erwartet "${expected}".` });
+          }
+          const v = r.uploaded_at ? Date.parse(r.uploaded_at) || 0 : 0;
+          liveState.result = {
+            kind,
+            bookId,
+            title: r.title || null,
+            author: r.author || null,
+            cover: `/uploads/covers/normalized/${r.id}.jpg?v=${v}`,
+            barcode: kind === "keep" ? r.barcode || null : null,
+            at: Date.now(),
+          };
+          if (liveState.reading?.bookId === bookId) liveState.reading = null;
+          liveState.at = liveState.result.at;
+          return res.json(publicState());
+        } catch (e) {
+          console.error("POST /api/admin/live/result error", e);
+          return res.status(500).json({ error: "live_result_failed" });
+        }
+      });
+
       // POST /api/admin/live/later  { bookId }  – Buch ans Ende der Warteschlange ("Später")
       //      /api/admin/live/later  { reset: true } – alle wieder in Upload-Reihenfolge
       // Ändert keine Buchdaten; liegt nur im Server-Speicher (Neustart = Upload-Reihenfolge).
@@ -1028,9 +1137,11 @@
       // WHERE-Teil der Warteschlange (gemeinsam für /live/current und /live/box)
       function liveQueueSql() {
         const UP = `(b.raw->'capture'->>'coverUploadedAt')`;
-        const sinceSql = liveState.since
-          ? `($1::date::timestamp AT TIME ZONE 'Europe/Berlin')`
-          : `(now() - interval '7 days')`;
+        // Nur fürs Live vorbereitete Bücher (Register-Menü, live_ready_at). Ohne Startdatum
+        // kommen alle vorbereiteten Bücher dran, egal wie alt der Upload ist.
+        const sinceCond = liveState.since
+          ? `AND (${UP})::timestamptz >= ($1::date::timestamp AT TIME ZONE 'Europe/Berlin')`
+          : "";
         const params = liveState.since ? [liveState.since] : [];
         params.push(liveState.skipped);
         const skipIdx = params.length;
@@ -1042,7 +1153,8 @@
           QUEUE: `
           FROM public.books b
           WHERE ${UP} IS NOT NULL
-            AND (${UP})::timestamptz >= ${sinceSql}
+            ${sinceCond}
+            AND (to_jsonb(b)->>'live_ready_at') IS NOT NULL
             AND b.reading_status::text = 'in_stock'
             AND NOT EXISTS (
               SELECT 1 FROM public.barcode_assignments ba
@@ -1070,6 +1182,7 @@
               b.pages,
               to_jsonb(b)->>'year_first_published' AS year_first_published,
               to_jsonb(b)->>'edition_year' AS edition_year,
+              to_jsonb(b)->>'purchase_price' AS purchase_price,
               b.comment,
               ${UP} AS uploaded_at
             ${QUEUE}
@@ -1096,6 +1209,7 @@
                     isbn10: r.isbn10 || null,
                     year_first_published: r.year_first_published ? Number(r.year_first_published) : null,
                     edition_year: r.edition_year ? Number(r.edition_year) : null,
+                    purchase_price: r.purchase_price != null ? Number(r.purchase_price) : null,
                     comment: r.comment || null,
                   }
                 : {}),
@@ -1127,6 +1241,7 @@
               b.pages,
               to_jsonb(b)->>'year_first_published' AS year,
               to_jsonb(b)->>'edition_year' AS edition_year,
+              to_jsonb(b)->>'purchase_price' AS purchase_price,
               b.comment,
               ${UP} AS uploaded_at
             FROM public.books b
@@ -1155,8 +1270,10 @@
                   pages: r.pages ?? null,
                   year: r.year || null,
                   editionYear: r.edition_year || null,
-                  // Kommentar nur für die Steuerseite, nie für die Live-Ansicht
-                  ...(req.query.control === "1" ? { comment: r.comment || "" } : {}),
+                  // Kommentar und Kaufpreis nur für die Steuerseite, nie für die Live-Ansicht
+                  ...(req.query.control === "1"
+                    ? { comment: r.comment || "", purchasePrice: r.purchase_price != null ? Number(r.purchase_price) : null }
+                    : {}),
                   uploadedAt: r.uploaded_at,
                   cover: `/uploads/covers/normalized/${r.id}.jpg?v=${v}`,
                 }

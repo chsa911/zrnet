@@ -15,23 +15,58 @@
 // diesem Fenster. Damit Neon trotzdem schlafen kann, wird nur bei sichtbarem Tab
 // geladen und das Polling endet nach MAX_RUNTIME_MS automatisch (Seite neu laden = weiter).
 //
+// Das Buch selbst (mit Cover) liegt unter der Live-Kamera. Diese Ansicht zeigt deshalb:
+//   - Ruhe: nur den Aufruf zum Mitraten ("Was hat es gekostet? Wann wurde es gedruckt?")
+//   - Roulette: die Scheibe groß (Preis bzw. Druckjahr), danach ggf. "Erstmals erschienen"
+//   - Probelesen: jetzt ist das Cover ab – Cover-Foto + Buchdaten + Uhr
+// (siehe PriceRoulette.jsx).
+//
+// Feuerwerk: "🎆 Richtig geraten!" auf /live/control zeigt ein paar Sekunden Feuerwerk mit dem
+// Namen des Gewinners (siehe LiveFireworks.jsx).
+//
+// Probelesen: auf /live/control gestartet, zeigt unten "📖 Probelesen" mit Uhr und
+// "Behalten oder Müll? Stimmt ab!". Die Roulette-Scheibe verschwindet dabei.
+//
+// Entscheidung: Nach "Behalten" (Barcode vergeben) bzw. "Müll" zeigt die Ansicht 10 Sekunden
+// das Ergebnis – "Behalten ✔" mit dem Barcode groß oder "Aussortiert ✗" – danach das nächste Buch.
+//
 // URL-Parameter (optional):
 //   ?poll=8        Sekunden zwischen den Abfragen der Warteschlange (3–60, Standard 8)
 //   ?theme=light   helles Design statt dunkel
+//   ?bare=1        ohne Kopf- und Fußzeile (wenn LIVE Studio Titel/Logo schon selbst einblendet)
 import React, { useEffect, useRef, useState } from "react";
 import { apiUrl } from "../api/apiRoot";
+import PriceRoulette from "../components/PriceRoulette";
+import LiveFireworks from "../components/LiveFireworks";
 
 const MAX_RUNTIME_MS = 4 * 60 * 60_000;
+const RESULT_MS = 10_000;
+
+// Sekundentakt nur, solange etwas läuft (Uhr beim Probelesen, Ergebnis-Anzeige)
+function useTick(on) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!on) return undefined;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [on]);
+  return now;
+}
+
+const mmss = (ms) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
 const STATE_POLL_MS = 2000;
 
 function readParams() {
   const sp = new URLSearchParams(window.location.search);
   const poll = Math.min(60, Math.max(3, Number(sp.get("poll")) || 8));
-  return { pollMs: poll * 1000, light: sp.get("theme") === "light" };
+  return { pollMs: poll * 1000, light: sp.get("theme") === "light", bare: sp.get("bare") === "1" };
 }
 
 export default function LivePage() {
-  const [{ pollMs, light }] = useState(readParams);
+  const [{ pollMs, light, bare }] = useState(readParams);
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [stopped, setStopped] = useState(false);
@@ -121,20 +156,36 @@ export default function LivePage() {
 
   const book = data?.book || null;
   const storyText = book && live?.storyBookId === book.id ? live.storyText : "";
-  const yearShown = !!(book && live?.yearBookId === book.id);
+  const reading = book && live?.reading?.bookId === book.id ? live.reading : null;
+  const result = live?.result && Date.now() - live.result.at < RESULT_MS ? live.result : null;
+  const now = useTick(!!reading || !!result);
+  // Beim Probelesen tritt die Roulette-Scheibe zurück
+  const roul =
+    book && live?.roulette?.bookId === book.id && !(reading && reading.at > live.roulette.at) ? live.roulette : null;
+  // Jahr sichtbar: auf der Steuerseite aufgedeckt, oder das Jahres-Roulette ist stehen geblieben
+  const yearShown =
+    !!(book && live?.yearBookId === book.id) ||
+    !!(roul && roul.kind === "year" && Date.now() - roul.at >= roul.dur * 1000);
+  // Seite neu geladen, Dreh aber längst vorbei: gleich das Ergebnis zeigen statt nochmal zu drehen
+  const roulSkip = roul ? Date.now() - roul.at > (roul.dur + 5) * 1000 : false;
+  // Feuerwerk nur kurz nach dem Auslösen zeigen (nicht nach einem Neuladen der Seite wiederholen)
+  const fire = live?.celebrate && Date.now() - live.celebrate.at < 7000 ? live.celebrate : null;
+  const printed = book ? book.editionYear || book.year || null : null;
   const meta = book
     ? [
         book.publisher ? { k: "Verlag", v: book.publisher } : null,
         book.pages ? { k: "Seiten", v: book.pages } : null,
-        { k: "Erschienen", v: yearShown && book.year ? book.year : "? – ratet mit!", guess: !(yearShown && book.year) },
-        yearShown && book.editionYear && String(book.editionYear) !== String(book.year)
-          ? { k: "Ausgabe von", v: book.editionYear }
+        // Geraten wird das Jahr dieses Exemplars ("Ausgabe von"); weicht die Ersterscheinung ab,
+        // kommt sie nach dem Aufdecken als Pointe dazu.
+        { k: "Gedruckt", v: yearShown && printed ? printed : "? – ratet mit!", guess: !(yearShown && printed) },
+        yearShown && book.year && String(book.year) !== String(printed)
+          ? { k: "Erstmals erschienen", v: book.year, first: true }
           : null,
       ].filter(Boolean)
     : [];
 
   return (
-    <main className={`zr-live${light ? " is-light" : ""}`}>
+    <main className={`zr-live${light ? " is-light" : ""}${bare ? " is-bare" : ""}`}>
       <style>{CSS}</style>
 
       <header className="zr-live__top">
@@ -146,21 +197,23 @@ export default function LivePage() {
         </span>
       </header>
 
-      {book ? (
-        <section key={book.id} className={`zr-live__book${fresh ? " is-fresh" : ""}`}>
+      {!book ? (
+        <section className="zr-live__empty">
+          {data ? "Die Kiste ist leer – danke fürs Zuschauen!" : "Lade …"}
+        </section>
+      ) : reading ? (
+        // Probelesen: jetzt ist das Cover ab – Foto und Buchdaten zeigen
+        <section key={book.id} className="zr-live__book">
           <div className="zr-live__coverWrap">
-            {fresh ? <span className="zr-live__new">Nächstes Buch</span> : null}
             <img className="zr-live__cover" src={book.cover} alt="" />
           </div>
-
           <div className="zr-live__text">
             {book.author ? <div className="zr-live__author">{book.author}</div> : null}
             <h1 className="zr-live__title">{book.title || "Ohne Titel"}</h1>
             {book.subtitle ? <div className="zr-live__subtitle">{book.subtitle}</div> : null}
-
             <dl className="zr-live__meta">
               {meta.map((m) => (
-                <div key={m.k} className={m.guess ? "is-guess" : undefined}>
+                <div key={m.k} className={m.guess ? "is-guess" : m.first ? "is-first" : undefined}>
                   <dt>{m.k}</dt>
                   <dd>{m.v}</dd>
                 </div>
@@ -168,11 +221,77 @@ export default function LivePage() {
             </dl>
           </div>
         </section>
+      ) : roul ? (
+        // Roulette: das Buch liegt unter der Kamera, hier nur die Scheibe
+        <section key={book.id} className="zr-live__stage">
+          <div className="zr-live__ask">{roul.kind === "year" ? "Wann wurde es gedruckt?" : "Was hat es gekostet?"}</div>
+          <div className="zr-live__wheel">
+            <PriceRoulette
+              key={roul.at}
+              kind={roul.kind}
+              segs={roul.segs}
+              target={roul.target}
+              dur={roul.dur}
+              jitter={roul.jitter}
+              spinKey={roul.at}
+              skip={roulSkip}
+            />
+          </div>
+          {roul.kind === "year" && yearShown && book.year && String(book.year) !== String(printed) ? (
+            <div className="zr-live__first">
+              Erstmals erschienen: <b>{book.year}</b>
+            </div>
+          ) : null}
+        </section>
       ) : (
-        <section className="zr-live__empty">
-          {data ? "Die Kiste ist leer – danke fürs Zuschauen!" : "Lade …"}
+        // Ruhe: Buch liegt unter der Kamera, hier nur der Aufruf zum Mitraten
+        <section key={book.id} className={`zr-live__idle${fresh ? " is-fresh" : ""}`}>
+          {fresh ? <span className="zr-live__new">Nächstes Buch</span> : null}
+          <div className="zr-live__idleQ">
+            Was hat es gekostet?
+            <br />
+            Wann wurde es gedruckt?
+          </div>
+          {yearShown && printed ? (
+            <div className="zr-live__idleYear">
+              Gedruckt <b>{printed}</b>
+              {book.year && String(book.year) !== String(printed) ? <span>Erstmals erschienen {book.year}</span> : null}
+            </div>
+          ) : (
+            <div className="zr-live__idleHint">Gleich dreht sich die Scheibe – tippt im Chat mit!</div>
+          )}
         </section>
       )}
+
+      {reading ? (
+        <aside key={reading.at} className="zr-live__reading">
+          <span className="zr-live__readHead">📖 Probelesen</span>
+          {reading.minutes ? (
+            <span className={`zr-live__clock${reading.at + reading.minutes * 60_000 - now <= 30_000 ? " is-end" : ""}`}>
+              {mmss(reading.at + reading.minutes * 60_000 - now)}
+            </span>
+          ) : null}
+          <span className="zr-live__vote">Behalten oder Müll? Stimmt ab!</span>
+        </aside>
+      ) : null}
+
+      {result && result.at + RESULT_MS > now ? (
+        <div key={result.at} className={`zr-live__result is-${result.kind}`}>
+          <img src={result.cover} alt="" />
+          <div className="zr-live__resText">
+            <div className="zr-live__resHead">{result.kind === "keep" ? "Behalten ✔" : "Aussortiert ✗"}</div>
+            <div className="zr-live__resTitle">{result.title || ""}</div>
+            {result.kind === "keep" && result.barcode ? (
+              <div className="zr-live__resCode">
+                <small>Barcode</small>
+                {result.barcode}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {fire ? <LiveFireworks key={fire.at} name={fire.name} fireKey={fire.at} /> : null}
 
       {storyText ? (
         <aside key={live.storyBookId} className="zr-live__story">
@@ -204,6 +323,7 @@ const CSS = `
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   padding: 3vmin 4vmin; box-sizing: border-box; gap: 2.5vmin;
 }
+.zr-live.is-bare .zr-live__top, .zr-live.is-bare .zr-live__foot { display: none; }
 .zr-live.is-light { --bg: #f5f2eb; --fg: #17161b; --muted: #55525a; --card: #ffffff; }
 .zr-live__top, .zr-live__foot {
   display: flex; justify-content: space-between; align-items: baseline; gap: 2vmin; flex: none;
@@ -244,11 +364,40 @@ const CSS = `
 .zr-live__meta dt { font-size: 2.4vmin; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .zr-live__meta dd { margin: 0; font-size: 3.8vmin; font-weight: 800; }
 .zr-live__meta .is-guess dd { color: var(--accent); }
+.zr-live__meta .is-first { background: #e9b949; color: #17161b; animation: zrLiveUp .6s ease-out both; }
+.zr-live__meta .is-first dt { color: #17161b; opacity: .75; }
 
+.zr-live__stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5vmin; }
+.zr-live__ask { font-size: 6vmin; font-weight: 900; text-align: center; line-height: 1.1; }
+.zr-live__stage .zr-live__wheel { flex: 1 1 auto; min-height: 0; width: 100%; }
+.zr-live__stage .zr-live__wheel .zr-roul__box { width: min(92vw, 62vh); }
+@media (orientation: landscape) { .zr-live__stage .zr-live__wheel .zr-roul__box { width: min(72vh, 70vw); } }
+.zr-live__first { background: #e9b949; color: #17161b; font-size: 4.4vmin; font-weight: 700; padding: 1.4vmin 3.4vmin; border-radius: 2vmin; animation: zrLiveUp .6s ease-out both; }
+.zr-live__idle { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5vmin; text-align: center; }
+.zr-live__idle.is-fresh .zr-live__idleQ { animation: zrLivePop 1.2s ease-out; }
+.zr-live__idle .zr-live__new { position: static; transform: none; }
+.zr-live__idleQ { font-size: 8.4vmin; font-weight: 900; line-height: 1.15; }
+.zr-live__idleHint { font-size: 4.2vmin; color: var(--accent); font-weight: 700; }
+.zr-live__idleYear { font-size: 6vmin; background: var(--card); padding: 2.4vmin 5vmin; border-radius: 2.4vmin; }
+.zr-live__idleYear b { font-size: 9vmin; color: #e9b949; }
+.zr-live__idleYear span { display: block; font-size: 3.6vmin; color: var(--muted); margin-top: 1vmin; }
 .zr-live__empty { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 5vmin; color: var(--muted); }
 .zr-live__status {
   position: absolute; left: 50%; bottom: 8vmin; transform: translateX(-50%);
   background: #a7190e; color: #fff; padding: 1vmin 2.4vmin; border-radius: 1vmin; font-size: 2.6vmin;
+}
+/* Preis-Roulette: Buch kompakt oben (Querformat: links), Scheibe darunter (rechts) */
+.zr-live__book.is-roul { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 2.5vmin 3vmin; align-items: center; text-align: left; }
+.zr-live__book.is-roul .zr-live__coverWrap { height: 30vh; max-width: none; }
+.zr-live__book.is-roul .zr-live__title { font-size: 6vmin; }
+.zr-live__book.is-roul .zr-live__meta { justify-content: flex-start; margin-top: 2vmin; }
+.zr-live__wheel { grid-column: 1 / -1; min-height: 0; height: 100%; display: flex; align-items: center; justify-content: center; }
+.zr-live__wheel .zr-roul__box { width: min(74vmin, 48vh); }
+@media (orientation: landscape) {
+  .zr-live__book.is-roul { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr); }
+  .zr-live__book.is-roul .zr-live__coverWrap { height: 62vh; }
+  .zr-live__wheel { grid-column: 3; }
+  .zr-live__wheel .zr-roul__box { width: min(70vh, 40vw); }
 }
 .zr-live__story {
   position: absolute; left: 4vmin; right: 4vmin; bottom: 9vmin; z-index: 2;
@@ -263,7 +412,36 @@ const CSS = `
 @keyframes zrLiveIn { from { opacity: 0; transform: translateY(2vmin); } to { opacity: 1; transform: none; } }
 @keyframes zrLivePop { 0% { transform: scale(.85) rotate(-3deg); } 60% { transform: scale(1.04) rotate(1deg); } 100% { transform: none; } }
 @keyframes zrLiveBlink { 50% { opacity: .55; } }
+.zr-live__reading {
+  position: absolute; left: 4vmin; right: 4vmin; bottom: 9vmin; z-index: 4;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 1.2vmin 3vmin;
+  background: #2f6fd9; color: #fff; border-radius: 2.4vmin; padding: 2vmin 3vmin;
+  box-shadow: 0 1.5vmin 4vmin rgba(0,0,0,.45); animation: zrLiveUp .5s ease-out both;
+}
+.zr-live__readHead { font-size: 4.4vmin; font-weight: 900; text-transform: uppercase; }
+.zr-live__clock { font-size: 6.4vmin; font-weight: 900; font-variant-numeric: tabular-nums; background: rgba(0,0,0,.25); padding: .2vmin 2vmin; border-radius: 1.6vmin; }
+.zr-live__clock.is-end { background: #e9b949; color: #17161b; animation: zrLivePulse 1s ease-in-out infinite; }
+.zr-live__vote { flex-basis: 100%; text-align: center; font-size: 3.4vmin; font-weight: 700; }
+.zr-live__result {
+  position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; gap: 4vmin;
+  padding: 6vmin; box-sizing: border-box; background: rgba(15,14,18,.92); animation: zrLiveFade .4s ease-out both;
+}
+@media (orientation: portrait) { .zr-live__result { flex-direction: column; } }
+.zr-live__result img { max-height: 46vh; max-width: 70vw; border-radius: 1.4vmin; box-shadow: 0 2vmin 6vmin rgba(0,0,0,.6); }
+.zr-live__result.is-trash img { filter: grayscale(1) brightness(.6); transform: rotate(-4deg); }
+.zr-live__resText { text-align: center; }
+.zr-live__resHead { font-size: 9vmin; font-weight: 900; text-transform: uppercase; line-height: 1; animation: zrFwPopR .7s cubic-bezier(.2,1.6,.4,1) both; }
+.zr-live__result.is-keep .zr-live__resHead { color: #6fe09a; }
+.zr-live__result.is-trash .zr-live__resHead { color: #f46050; }
+.zr-live__resTitle { margin-top: 1.4vmin; font-size: 3.6vmin; color: #c8c4bc; }
+.zr-live__resCode { margin-top: 3vmin; display: inline-block; background: #f5f2eb; color: #17161b; font-size: 8vmin; font-weight: 900; letter-spacing: .05em; padding: 1vmin 4vmin 1.6vmin; border-radius: 2vmin; }
+.zr-live__resCode small { display: block; font-size: 2.4vmin; letter-spacing: .1em; text-transform: uppercase; color: #55525a; }
+@keyframes zrLiveUp { from { transform: translateY(4vmin); opacity: 0; } }
+@keyframes zrLiveFade { from { opacity: 0; } }
+@keyframes zrLivePulse { 50% { transform: scale(1.08); } }
+@keyframes zrFwPopR { from { transform: scale(.4); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .zr-live__book, .zr-live__cover, .zr-live__new, .zr-live__story { animation: none !important; }
+  .zr-live__book, .zr-live__cover, .zr-live__new, .zr-live__story, .zr-live__reading, .zr-live__result,
+  .zr-live__resHead, .zr-live__clock { animation: none !important; }
 }
 `;

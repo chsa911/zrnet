@@ -15,6 +15,14 @@ function toNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
+// Kaufpreis in Euro ("1,50", "1.5", "2 €") -> 1.5; leer/ungültig -> null
+function normalizePrice(v) {
+  if (v === undefined || v === null || String(v).trim() === "") return null;
+  const n = Number(String(v).replace(/[€\s]/g, "").replace(",", "."));
+  if (!Number.isFinite(n) || n < 0 || n >= 100000) return null;
+  return Math.round(n * 100) / 100;
+}
+
 function cmToMm(v) {
   // empty input means "unknown", not 0 mm (0 violates books_*_mm_check)
   if (v === null || v === undefined || String(v).trim() === "") return null;
@@ -436,6 +444,7 @@ sub: row.subgenre_abbr ?? row.sub_genre ?? null,
       year_first_published: row.year_first_published ?? null,
       first_publish_year: row.year_first_published ?? null,
       edition_year: row.edition_year ?? null,
+      purchase_price: row.purchase_price != null ? Number(row.purchase_price) : null,
       width_cm: widthCm,
       height_cm: heightCm,
 
@@ -2536,6 +2545,10 @@ sub_genre_id: normalizeInt(body.sub_genre_id),
           ...(cols.has("edition_year") && normalizeInt(body.edition_year) != null
             ? { edition_year: normalizeInt(body.edition_year) }
             : {}),
+          // Kaufpreis (z. B. Flohmarkt) – nur wenn gesetzt und die Spalte existiert (Migration V20261220_01)
+          ...(cols.has("purchase_price") && normalizePrice(body.purchase_price) != null
+            ? { purchase_price: normalizePrice(body.purchase_price) }
+            : {}),
           action_continent: normalizeInt(body.action_continent),
           action_country: normalizeStr(body.action_country),
           action_state: normalizeStr(body.action_state),
@@ -2899,6 +2912,7 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
         updates.year_first_published = normalizeInt(body.year_first_published ?? body.first_publish_year);
       }
       if (body.edition_year !== undefined && cols.has("edition_year")) updates.edition_year = normalizeInt(body.edition_year);
+      if (body.purchase_price !== undefined && cols.has("purchase_price")) updates.purchase_price = normalizePrice(body.purchase_price);
       if (body.action_continent !== undefined) updates.action_continent = normalizeInt(body.action_continent);
       if (body.action_country !== undefined) updates.action_country = normalizeStr(body.action_country);
       if (body.action_state !== undefined) updates.action_state = normalizeStr(body.action_state);
@@ -2995,17 +3009,23 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
       }
     }
 
-    const requestedBarcode = normalizeStr(body.barcode);
-    const widthCm = toNum(body.width_cm);
-    const heightCm = toNum(body.height_cm);
+    // "Nur vorbereiten (fürs Live)": dieselbe Datenübernahme wie bei der Registrierung
+    // (Autor/Verlag anlegen, Schlagwörter, Orte …), aber OHNE Breite, OHNE Barcode und
+    // OHNE Statuswechsel – das Buch bleibt in_stock und wartet in der Live-Kiste.
+    // Breite + Barcode kommen erst im Live nach dem Entfernen des Covers.
+    const prepareOnly = body.prepare_only === true || body.prepare_only === "true";
+
+    const requestedBarcode = prepareOnly ? null : normalizeStr(body.barcode);
+    const widthCm = prepareOnly ? NaN : toNum(body.width_cm);
+    const heightCm = prepareOnly ? NaN : toNum(body.height_cm);
 
     // Barcode nur über die Breite; Höhe wird nicht mehr abgefragt
-    if (!Number.isFinite(widthCm) || widthCm <= 0) {
+    if (!prepareOnly && (!Number.isFinite(widthCm) || widthCm <= 0)) {
       return res.status(400).json({ error: "width_required" });
     }
 
-    const rule = await resolveRuleAndPos(pool, widthCm, heightCm);
-    if (!rule) return res.status(422).json({ error: "no_series_for_size" });
+    const rule = prepareOnly ? null : await resolveRuleAndPos(pool, widthCm, heightCm);
+    if (!prepareOnly && !rule) return res.status(422).json({ error: "no_series_for_size" });
 
     const nowIso = new Date().toISOString();
     const cols = await getColumns(pool, "books");
@@ -3069,6 +3089,15 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
         });
       }
 
+      if (prepareOnly && curRes.rows[0]?.reading_status !== "in_stock") {
+        await client.query("ROLLBACK");
+        await resolveSaveAttempt(pool, attemptId, { status: "failed", errorMessage: "prepare_only_requires_in_stock" });
+        return res.status(409).json({
+          error: "prepare_only_requires_in_stock",
+          message: `Vorbereiten geht nur für Bücher im Lager (in_stock). Dieses Buch ist "${curRes.rows[0]?.reading_status}".`,
+        });
+      }
+
       // Same required fields as registerBook: a book may only get a barcode
       // once it has title, author, publisher and pages (from the request or
       // already stored on the draft).
@@ -3118,11 +3147,15 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
       const publisherDispRaw = normalizeStr(body.publisher_name_display);
       const publisherAbbrRaw = normalizePublisherAbbr(body.publisher_abbr);
       const publisherKeyRaw = normalizeKey(publisherDispRaw || publisherAbbrRaw);
-const updates = {
-  reading_status: "in_progress",
-  registered_at: nowIso,
-  reading_status_updated_at: null,
-};
+const updates = prepareOnly
+  ? // bleibt in_stock, registered_at bleibt leer (wird erst im Live gesetzt);
+    // live_ready_at bringt das Buch in die Live-Kiste
+    (cols.has("live_ready_at") ? { live_ready_at: nowIso } : {})
+  : {
+      reading_status: "in_progress",
+      registered_at: nowIso,
+      reading_status_updated_at: null,
+    };
 
 if (body.genre_id !== undefined && cols.has("genre_id")) {
   updates.genre_id = normalizeInt(body.genre_id);
@@ -3232,6 +3265,7 @@ if (
         updates.year_first_published = normalizeInt(body.year_first_published ?? body.first_publish_year);
       }
       if (body.edition_year !== undefined && cols.has("edition_year")) updates.edition_year = normalizeInt(body.edition_year);
+      if (body.purchase_price !== undefined && cols.has("purchase_price")) updates.purchase_price = normalizePrice(body.purchase_price);
       if (body.action_continent !== undefined) updates.action_continent = normalizeInt(body.action_continent);
       if (body.action_country !== undefined) updates.action_country = normalizeStr(body.action_country);
       if (body.action_state !== undefined) updates.action_state = normalizeStr(body.action_state);
@@ -3239,11 +3273,11 @@ if (
       if (body.action_place_fictional !== undefined) updates.action_place_fictional = normalizeStr(body.action_place_fictional);
       if (body.action_time_year !== undefined) updates.action_time_year = normalizeInt(body.action_time_year);
 
-      if (body.width_cm !== undefined) {
+      if (!prepareOnly && body.width_cm !== undefined) {
         const w = toNum(body.width_cm);
         updates.width = Number.isFinite(w) ? cmToMm(w) : null;
       }
-      if (body.height_cm !== undefined) {
+      if (!prepareOnly && body.height_cm !== undefined) {
         const h = toNum(body.height_cm);
         updates.height = Number.isFinite(h) ? cmToMm(h) : null;
       }
@@ -3301,6 +3335,31 @@ if (
 
       if (hasHomeFeaturedSlot && cols.has("home_featured_slot")) {
         await setHomeFeaturedSlotTx(client, id, nextHomeFeaturedSlot);
+      }
+
+      if (prepareOnly) {
+        // Live-fähig erst mit Preis und "Ausgabe von" (Preis- und Jahres-Roulette); Titel, Autor,
+        // Verlag, Seiten wurden oben schon geprüft. Gleiche Regel wie liveReadiness() im Formular.
+        const after = (
+          await client.query(`SELECT to_jsonb(b) AS j FROM public.books b WHERE b.id = $1::uuid`, [id])
+        ).rows[0]?.j || {};
+        const liveMissing = [];
+        if (cols.has("purchase_price") && (after.purchase_price === null || after.purchase_price === undefined)) liveMissing.push("price");
+        const yr = (x) => Number.isInteger(Number(x)) && Number(x) >= 1000 && Number(x) <= 2100;
+        if (cols.has("edition_year") && !yr(after.edition_year)) liveMissing.push("edition_year");
+        if (liveMissing.length) {
+          await client.query("ROLLBACK");
+          await resolveSaveAttempt(pool, attemptId, { status: "failed", errorMessage: "not_live_ready:" + liveMissing.join(",") });
+          return res.status(400).json({
+            error: "not_live_ready",
+            fields: liveMissing,
+            message: `Noch nicht live-fähig, es fehlt: ${liveMissing.map((f) => (f === "price" ? "Preis" : "Ausgabe von")).join(", ")}.`,
+          });
+        }
+        await client.query("COMMIT");
+        await resolveSaveAttempt(pool, attemptId, { status: "success", bookId: id });
+        const prepared = await fetchBookWithBarcode(pool, id);
+        return res.json({ ...rowToApi(prepared), prepared_only: true });
       }
 
       let barcode = requestedBarcode;
@@ -3644,6 +3703,7 @@ if ((patch.sub_genre_abbr ?? patch.subgenre_abbr) !== undefined) {
         updates.year_first_published = normalizeInt(patch.year_first_published ?? patch.first_publish_year);
       }
       if (patch.edition_year !== undefined && cols.has("edition_year")) updates.edition_year = normalizeInt(patch.edition_year);
+      if (patch.purchase_price !== undefined && cols.has("purchase_price")) updates.purchase_price = normalizePrice(patch.purchase_price);
       if (patch.action_continent !== undefined) updates.action_continent = normalizeInt(patch.action_continent);
       if (patch.action_country !== undefined) updates.action_country = normalizeStr(patch.action_country);
       if (patch.action_state !== undefined) updates.action_state = normalizeStr(patch.action_state);
