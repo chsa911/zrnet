@@ -18,8 +18,12 @@
 //
 // The snapshot is (re)built
 //   - on server start if no snapshot file exists yet,
-//   - every night at 04:30 Europe/Berlin,
+//   - completely (~2 hours) once a month, 1st at 04:30 Europe/Berlin (SNAPSHOT_CRON),
+//   - incrementally every night at 04:00 (SNAPSHOT_UPDATE_CRON): only books that
+//     changed since the last run (books_audit, comments) and their authors, plus
+//     the shared lists; does nothing but one small query if nothing changed,
 //   - on demand: POST /api/admin/public-snapshot/rebuild (button on the admin dashboard),
+//     POST /api/admin/public-snapshot/update (incremental, takes minutes),
 //   - for a single book a few seconds after an admin change to that book,
 //   - for the fixed pages only (home, info, lists ...) and the sitemap:
 //     POST /api/admin/public-snapshot/refresh-pages, run by every deploy.
@@ -181,12 +185,16 @@ async function runPool(items, worker) {
   return failed;
 }
 
-function makeFetcher(port, target) {
+function makeFetcher(port, target, gone) {
   const base = `http://127.0.0.1:${port}`;
   const cookie = adminCookie();
   const seen = new Set();
 
-  /** GET as admin, store a 2xx answer in `target`, return parsed JSON (or text). */
+  /**
+   * GET as admin, store a 2xx answer in `target`, return parsed JSON (or text).
+   * A 404/410 is noted in `gone` (if given): the entry no longer exists
+   * (e.g. a deleted book) and is removed from the snapshot.
+   */
   return async function grab(url) {
     const key = canonicalKey(url);
     if (seen.has(key)) return null;
@@ -198,6 +206,8 @@ function makeFetcher(port, target) {
     });
     const buf = Buffer.from(await res.arrayBuffer());
     state.done++;
+    state.bytes = (state.bytes || 0) + buf.length;
+    if (gone && (res.status === 404 || res.status === 410)) gone.add(key);
     if (res.status < 200 || res.status >= 300) return null;
 
     const type = res.headers.get("content-type") || "application/json; charset=utf-8";
@@ -240,9 +250,13 @@ function bookUrls(id) {
   ];
 }
 
-async function buildAll({ pool, port }) {
-  const target = new Map();
-  const grab = makeFetcher(port, target);
+/**
+ * Steps 1-4: fixed pages, collection lists, stats, keywords and sub-genres.
+ * These are comparatively small and change whenever any book changes, so the
+ * incremental update re-fetches them every time. With `onlyAuthors` (a Set of
+ * author names/abbreviations) the per-author stock stats are limited to those.
+ */
+async function buildCommon(grab, { onlyAuthors } = {}) {
   const currentYear = new Date().getFullYear();
   const years = [...new Set([FIXED_YEAR, currentYear])];
 
@@ -256,12 +270,6 @@ async function buildAll({ pool, port }) {
       if (aid) authorIds.add(String(aid));
     }
   };
-
-  // fresh data: forget what the live API has cached in memory
-  try {
-    require("./publicCache").dropOlderThan(0);
-    require("../routes/seo").dropOlderThan(0);
-  } catch { /* ignore */ }
 
   // 1) fixed pages
   state.phase = "pages";
@@ -311,7 +319,9 @@ async function buildAll({ pool, port }) {
   for (const y of years) {
     for (const bucket of ["finished", "abandoned", "top"]) stats.push({ bucket, year: y, limit: 2000 });
     for (const row of itemsOf(fixedData["/api/public/books/stock-authors?limit=200"])) {
-      if (row?.author) stats.push({ bucket: "stock", author: row.author, year: y, limit: 500 });
+      if (!row?.author) continue;
+      if (onlyAuthors && !onlyAuthors.has(String(row.author).trim())) continue;
+      stats.push({ bucket: "stock", author: row.author, year: y, limit: 500 });
     }
   }
   await runPool(stats, async (p) => noteAuthors(await bookListUrl(grab, p)));
@@ -328,6 +338,21 @@ async function buildAll({ pool, port }) {
       await grab(`/api/public/sub-genres/${encodeURIComponent(s.id)}/books?${qs({ page: 1, limit: 96, sort: "registered_at", dir: "desc" })}`)
     );
   });
+
+  return { keywords, subGenres, authorNames, authorIds };
+}
+
+async function buildAll({ pool, port }) {
+  const target = new Map();
+  const grab = makeFetcher(port, target);
+
+  // fresh data: forget what the live API has cached in memory
+  try {
+    require("./publicCache").dropOlderThan(0);
+    require("../routes/seo").dropOlderThan(0);
+  } catch { /* ignore */ }
+
+  const { keywords, subGenres, authorNames, authorIds } = await buildCommon(grab);
 
   // 5) every book (same set as the old nightly cache job)
   state.phase = "books";
@@ -462,21 +487,38 @@ function scheduleSave() {
 
 let ctx = null; // { pool, port }
 
+let current = null; // promise of the running build/update
+
+/** Database time now (used as "changes after this point" marker). */
+async function dbNow() {
+  const { rows } = await ctx.pool.query("SELECT now() AS now");
+  return new Date(rows[0].now).toISOString();
+}
+
 async function rebuild() {
   if (!ctx) throw new Error("publicSnapshot not started");
+  // a running incremental update is short: wait for it, then do the full build
+  if (state.running && state.kind === "update" && current) await current.catch(() => {});
   if (state.running) return { alreadyRunning: true, ...status() };
-  state = { running: true, startedAt: new Date().toISOString(), done: 0, phase: "start", lastError: null };
+  state = { running: true, kind: "full", startedAt: new Date().toISOString(), done: 0, bytes: 0, phase: "start", lastError: null };
   const t0 = Date.now();
-  try {
+  const run = (async () => {
+    const syncedAt = await dbNow();
     const { target, failed, books, authors } = await buildAll(ctx);
     const secs = Math.round((Date.now() - t0) / 1000);
     store = target; // swap in one go: visitors never see a half-built snapshot
-    meta = { builtAt: new Date().toISOString(), entries: target.size, secs, failed, books, authors };
+    meta = { builtAt: new Date().toISOString(), syncedAt, entries: target.size, secs, failed, books, authors };
     await saveToDisk(store, meta);
-    console.log(`[publicSnapshot] built ${target.size} entries (${books} books, ${authors} author keys) in ${secs}s, failed ${failed}`);
-    state.running = false;
-    state.phase = "";
+    clearDirty();
+    console.log(
+      `[publicSnapshot] built ${target.size} entries (${books} books, ${authors} author keys) in ${secs}s, ` +
+      `${mb(state.bytes)} MB read, failed ${failed}`
+    );
     return status();
+  })();
+  current = run;
+  try {
+    return await run;
   } catch (e) {
     state.lastError = String(e?.message || e);
     console.error("[publicSnapshot] build failed:", state.lastError);
@@ -484,6 +526,200 @@ async function rebuild() {
   } finally {
     state.running = false;
     state.phase = "";
+    current = null;
+  }
+}
+
+function mb(bytes) {
+  return ((bytes || 0) / 1024 / 1024).toFixed(1);
+}
+
+/* ---------------- incremental update ---------------- */
+//
+// Instead of fetching everything, only what changed since the last build/update:
+//   - books changed in any way (admin, phone sync, scripts, DBeaver):
+//     public.books_audit is filled by a trigger for every INSERT/UPDATE/DELETE,
+//   - books with new / approved / rejected comments (public.book_comments),
+//   - ids from admin write requests (e.g. author edits), kept in dirty.json.
+// For those: the book pages, the pages of their authors, plus the small shared
+// parts (lists, stats, keywords, fixed pages). Unchanged books and authors are
+// not touched. If nothing changed, only one tiny query is made.
+// The update only ADDS to / replaces entries in the existing snapshot (and
+// drops entries that now answer 404), it never starts from an empty one.
+
+const DIRTY_FILE = path.join(SNAP_DIR, "dirty.json");
+let dirtyIds = new Set();
+
+function loadDirty() {
+  try {
+    dirtyIds = new Set(JSON.parse(fs.readFileSync(DIRTY_FILE, "utf8")));
+  } catch {
+    dirtyIds = new Set();
+  }
+}
+function saveDirty() {
+  try {
+    fs.mkdirSync(SNAP_DIR, { recursive: true });
+    fs.writeFileSync(DIRTY_FILE, JSON.stringify([...dirtyIds]));
+  } catch (e) {
+    console.error("[publicSnapshot] could not save dirty ids:", e?.message || e);
+  }
+}
+function clearDirty() {
+  dirtyIds.clear();
+  saveDirty();
+}
+
+/** Remember an id from an admin write (book, author ...) for the next update. */
+function markDirty(id) {
+  if (!id) return;
+  const s = String(id).toLowerCase();
+  if (dirtyIds.has(s)) return;
+  dirtyIds.add(s);
+  saveDirty();
+}
+
+async function update() {
+  if (!ctx) throw new Error("publicSnapshot not started");
+  if (state.running) return { alreadyRunning: true, ...status() };
+  const since = meta.syncedAt || meta.builtAt;
+  if (!since || !store.size) return rebuild(); // nothing to build on
+
+  state = { running: true, kind: "update", startedAt: new Date().toISOString(), done: 0, bytes: 0, phase: "changes", lastError: null };
+  const t0 = Date.now();
+  const taken = [...dirtyIds];
+
+  const run = (async () => {
+    const { pool, port } = ctx;
+    const syncedAt = await dbNow();
+
+    // 1) what changed?
+    const { rows: changed } = await pool.query(
+      `SELECT DISTINCT book_id::text AS id FROM public.books_audit WHERE changed_at > $1
+       UNION
+       SELECT DISTINCT book_id::text FROM public.book_comments
+        WHERE GREATEST(created_at, approved_at, rejected_at) > $1`,
+      [since]
+    );
+    const bookIds = new Set(changed.map((r) => r.id.toLowerCase()));
+
+    // admin-write ids: authors or books
+    const dirtyAuthorIds = new Set();
+    if (taken.length) {
+      const { rows } = await pool.query(`SELECT id::text AS id FROM public.authors WHERE id::text = ANY($1)`, [taken]);
+      for (const r of rows) dirtyAuthorIds.add(r.id.toLowerCase());
+      for (const id of taken) if (!dirtyAuthorIds.has(id)) bookIds.add(id);
+    }
+
+    if (!bookIds.size && !dirtyAuthorIds.size) {
+      meta = { ...meta, syncedAt, lastUpdate: { at: new Date().toISOString(), books: 0, authors: 0, requests: 0, mb: "0.0" } };
+      for (const id of taken) dirtyIds.delete(id);
+      saveDirty();
+      scheduleSave();
+      console.log("[publicSnapshot] update: nothing changed");
+      return status();
+    }
+
+    // 2) authors of the changed books (also former authors of deleted / re-assigned books)
+    const ids = [...bookIds];
+    const { rows: authorRows } = await pool.query(
+      `WITH ch AS (
+         SELECT changes FROM public.books_audit WHERE changed_at > $3
+       ),
+       x AS (
+         SELECT b.author_id::text AS id FROM public.books b WHERE b.id::text = ANY($1)
+         UNION SELECT ba.author_id::text FROM public.book_authors ba WHERE ba.book_id::text = ANY($1)
+         UNION SELECT changes->'alt'->>'author_id' FROM ch WHERE changes ? 'alt'
+         UNION SELECT changes->'author_id'->>'alt' FROM ch WHERE changes ? 'author_id'
+         UNION SELECT unnest($2::text[])
+       )
+       SELECT DISTINCT a.id::text AS id, NULLIF(TRIM(a.name_display), '') AS name, NULLIF(TRIM(a.abbr), '') AS abbr
+       FROM public.authors a JOIN x ON x.id = a.id::text`,
+      [ids, [...dirtyAuthorIds], since]
+    );
+    const authorIds = new Set(authorRows.map((r) => r.id));
+    const authorKeys = new Set();
+    for (const r of authorRows) {
+      if (r.name) authorKeys.add(r.name);
+      if (r.abbr) authorKeys.add(r.abbr);
+    }
+
+    // the live API caches in memory: drop what we are about to re-fetch
+    try {
+      const publicCache = require("./publicCache");
+      const seoPages = require("../routes/seo");
+      for (const id of ids) {
+        publicCache.invalidateBook(id);
+        seoPages.invalidateBook(id);
+      }
+      publicCache.invalidatePrefix("keywords:");
+    } catch { /* ignore */ }
+
+    const fresh = new Map();
+    const gone = new Set();
+    const grab = makeFetcher(port, fresh, gone);
+
+    // 3) changed books
+    state.phase = "books";
+    let failed = await runPool(ids.flatMap(bookUrls), (u) => grab(u));
+
+    // 4) shared lists / stats / keywords / fixed pages
+    state.phase = "lists";
+    await buildCommon(grab, { onlyAuthors: authorKeys });
+
+    // 5) pages of the affected authors
+    state.phase = "authors";
+    await runPool([...authorIds], async (id) => {
+      const a = await grab(`/api/public/authors/${encodeURIComponent(id)}`);
+      const key = a?.abbreviation || a?.name_display;
+      if (key) authorKeys.add(String(key).trim());
+    });
+    failed += await runPool([...authorKeys], async (key) => {
+      await bookListUrl(grab, { author: key, limit: 2000 }); // AuthorPage
+      await bookListUrl(grab, { author: key, bucket: "all", limit: 2000 }); // AuthorProfilePage
+    });
+
+    // 6) SEO: fixed pages + affected author pages (book SEO came with step 3)
+    state.phase = "seo";
+    const seoPaths = [...SEO_SEED_PATHS, ...[...authorIds].map((id) => `/author/${id}`)];
+    await runPool(seoPaths, async (p) => {
+      await grab(seoUrl("head", p));
+      await grab(seoUrl("body", p));
+    });
+
+    // 7) merge into the live snapshot
+    for (const k of gone) store.delete(k);
+    for (const [k, e] of fresh) store.set(k, e);
+    const secs = Math.round((Date.now() - t0) / 1000);
+    meta = {
+      ...meta,
+      syncedAt,
+      entries: store.size,
+      lastUpdate: {
+        at: new Date().toISOString(), secs, books: ids.length, authors: authorIds.size,
+        requests: state.done, mb: mb(state.bytes), removed: gone.size, failed,
+      },
+    };
+    await saveToDisk(store, meta);
+    for (const id of taken) dirtyIds.delete(id);
+    saveDirty();
+    console.log(
+      `[publicSnapshot] update: ${ids.length} books, ${authorIds.size} authors, ${state.done} requests, ` +
+      `${mb(state.bytes)} MB read, ${gone.size} removed, ${secs}s, failed ${failed}`
+    );
+    return status();
+  })();
+  current = run;
+  try {
+    return await run;
+  } catch (e) {
+    state.lastError = String(e?.message || e);
+    console.error("[publicSnapshot] update failed:", state.lastError);
+    throw e;
+  } finally {
+    state.running = false;
+    state.phase = "";
+    current = null;
   }
 }
 
@@ -547,13 +783,24 @@ async function start({ pool, port }) {
   } catch (e) {
     console.error("[publicSnapshot] could not read snapshot file:", e?.message || e);
   }
+  loadDirty();
   if (!store.size) {
     const t = setTimeout(() => rebuild().catch(() => {}), 15 * 1000);
     if (typeof t.unref === "function") t.unref();
   }
-  const plan = process.env.SNAPSHOT_CRON || "30 4 * * *";
+  // full rebuild (everything, ~2 hours): monthly by default
+  const plan = process.env.SNAPSHOT_CRON || "30 4 1 * *";
   if (plan !== "off") cron.schedule(plan, () => rebuild().catch(() => {}), { timezone: "Europe/Berlin" });
-  console.log("🔒 publicSnapshot: visitors are served from the snapshot only (rebuild: " + plan + ", Europe/Berlin)");
+  // incremental update (only what changed): nightly by default
+  const upd = process.env.SNAPSHOT_UPDATE_CRON || "0 4 * * *";
+  if (upd !== "off") cron.schedule(upd, () => update().catch(() => {}), { timezone: "Europe/Berlin" });
+  console.log(
+    "🔒 publicSnapshot: visitors are served from the snapshot only " +
+    `(rebuild: ${plan}, update: ${upd}, Europe/Berlin)`
+  );
 }
 
-module.exports = { middleware, start, rebuild, refreshPages, status, scheduleBookRefresh, canonicalKey, _internal: { linksOf, isPublicDataPath } };
+module.exports = {
+  middleware, start, rebuild, update, refreshPages, status, scheduleBookRefresh, markDirty, canonicalKey,
+  _internal: { linksOf, isPublicDataPath },
+};

@@ -53,7 +53,11 @@ app.use(morgan("dev", { skip: (req) => req.headers["x-snapshot-build"] === "1" }
         publicCache.invalidateBook(id);
         seoPages.invalidateBook(id);
         // refresh this book in the visitor snapshot (lists follow with the next full rebuild)
-        if (!fullPath.startsWith("/api/public/")) require("./utils/publicSnapshot").scheduleBookRefresh(id);
+        if (!fullPath.startsWith("/api/public/")) {
+          const snap = require("./utils/publicSnapshot");
+          snap.scheduleBookRefresh(id);
+          snap.markDirty(id); // lists / author pages follow with the nightly update
+        }
       }
       // approve / reject only carries the comment id, not the book id
       if (fullPath.startsWith("/api/admin/comments")) publicCache.invalidatePrefix("comments:");
@@ -187,6 +191,14 @@ app.post("/api/admin/public-snapshot/rebuild", adminAuthRequired, (req, res) => 
   publicSnapshot.rebuild().catch(() => {});
   return res.status(202).json(publicSnapshot.status());
 });
+// Admin: incremental update now (only what changed since the last run)
+app.post("/api/admin/public-snapshot/update", adminAuthRequired, (req, res) => {
+  const st = publicSnapshot.status();
+  if (st.building?.running) return res.status(409).json(st);
+  publicSnapshot.update().catch(() => {});
+  return res.status(202).json(publicSnapshot.status());
+});
+
 // Admin: refresh only the fixed pages (home, info ...) and the sitemap -- seconds, not hours
 app.post("/api/admin/public-snapshot/refresh-pages", adminAuthRequired, async (req, res) => {
   try {
