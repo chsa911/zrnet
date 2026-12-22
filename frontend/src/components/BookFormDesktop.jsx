@@ -12,6 +12,7 @@ import {
 import { previewBarcode } from "../api/barcodes";
 import { BookCodeVisual } from "../utils/bookCodeDisplay";
 import { PAGE_NUM_POSITIONS, PAGE_NUM_POS_HELP, isValidPageNumPos } from "../utils/pageNumPos";
+import { LANGUAGE_OPTIONS } from "../utils/bookLanguages";
 import { countryEntry, countryName, countryOptions, normalizeCountryInput } from "../utils/countryCodes";
 import { cityOptions, cityPlace } from "../utils/cityDefaults";
 import KeywordsField, { mergeKeywords } from "./bookForm/fields/KeywordsField";
@@ -27,29 +28,6 @@ const API_ROOT = import.meta.env.VITE_API_ROOT || "";
 // Abgeschlossene Bücher: in der Trefferliste nur als Vorlage für einen neuen Eintrag
 const TEMPLATE_STATUSES = new Set(["finished", "abandoned", "lost"]);
 const TEMPLATE_STATUS_LABEL = { finished: "gelesen", abandoned: "abgebrochen", lost: "verloren" };
-
-// Sprache des Exemplars (books.language) – Backend erwartet ISO-Code wie "de" oder "pt-br"
-const LANGUAGE_OPTIONS = [
-  { value: "de", label: "Deutsch" },
-  { value: "en", label: "Englisch" },
-  { value: "fr", label: "Französisch" },
-  { value: "es", label: "Spanisch" },
-  { value: "it", label: "Italienisch" },
-  { value: "nl", label: "Niederländisch" },
-  { value: "pt", label: "Portugiesisch" },
-  { value: "sv", label: "Schwedisch" },
-  { value: "da", label: "Dänisch" },
-  { value: "no", label: "Norwegisch" },
-  { value: "fi", label: "Finnisch" },
-  { value: "pl", label: "Polnisch" },
-  { value: "cs", label: "Tschechisch" },
-  { value: "ru", label: "Russisch" },
-  { value: "tr", label: "Türkisch" },
-  { value: "el", label: "Griechisch" },
-  { value: "la", label: "Latein" },
-  { value: "ja", label: "Japanisch" },
-  { value: "zh", label: "Chinesisch" },
-];
 
 // Datum + Genauigkeit -> Eingabeformat: year "1999", month "05.1999", day/unbekannt "03.05.1999"
 function lifeDateForInput(raw, precision) {
@@ -69,6 +47,8 @@ const DEATH_DATE_RE = /^(\d{4}|\d{1,2}\.\d{4}|\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2
 const DEFAULT_AUTHOR_NATIONALITY = "D";
 // Vorbelegung Originalsprache bei Neuanlage (Deutsch)
 const DEFAULT_ORIGINAL_LANGUAGE = "de";
+// Vorbelegung Sprache des Exemplars bei Neuanlage (Deutsch, wie im Backend)
+const DEFAULT_LANGUAGE = "de";
 // Vorbelegung Genre bei Neuanlage: Non-Fiction (genres.abbr = "NF", sonst Treffer über den Namen)
 const DEFAULT_GENRE_ABBR = "NF";
 const DEFAULT_GENRE_NAME_RE = /^(non.?fiction|sachbuch)/i;
@@ -305,6 +285,7 @@ const emptyForm = {
   page_num_pos: DEFAULT_PAGE_NUM_POS,
   chapters: "",
   last_word: "",
+  last_word_p75: "",
   width_cm: "",
   height_cm: "",
   purchase_url: "",
@@ -327,7 +308,7 @@ const emptyForm = {
   time_era_ids: [],
   keywords: [],        // Schlagwort-Namen
   keywords_draft: "",  // noch nicht bestätigter Text im Schlagwort-Feld
-  language: "",
+  language: DEFAULT_LANGUAGE,
   author_death_date: "",
   author_birth_date: "",
   author_death_date_raw: "",
@@ -566,6 +547,7 @@ export default function BookFormDesktop({
       page_num_pos: toStr(pick(b, ["page_num_pos"])) || (isEdit ? "" : DEFAULT_PAGE_NUM_POS),
       chapters: toStr(pick(b, ["chapters"])),
       last_word: toStr(pick(b, ["last_word"])),
+      last_word_p75: toStr(pick(b, ["last_word_p75"])),
       width_cm: toStr(pick(b, ["width_cm", "width", "bbreite"])),
       height_cm: toStr(pick(b, ["height_cm", "height", "bhoehe"])),
       purchase_url: toStr(pick(b, ["purchase_url"])),
@@ -590,7 +572,7 @@ export default function BookFormDesktop({
         ? b.keywords.map((k) => toStr(k && typeof k === "object" ? k.name : k)).filter(Boolean)
         : [],
       keywords_draft: "",
-      language: toStr(pick(b, ["language"])).toLowerCase(),
+      language: toStr(pick(b, ["language"])).toLowerCase() || (isEdit ? "" : DEFAULT_LANGUAGE),
       author_birth_date: lifeDateForInput(toStr(pick(b, ["author_birth_date", "birth_date"])), toStr(pick(b, ["author_birth_date_precision"]))),
       author_death_date: lifeDateForInput(toStr(pick(b, ["author_death_date", "death_date"])), toStr(pick(b, ["author_death_date_precision"]))),
     };
@@ -1035,8 +1017,18 @@ export default function BookFormDesktop({
     matchJustSelectedRef.current = true;
     forceNewEntryRef.current = false;
     setExistingMatch(m);
+    // Vorbelegte Felder: eigene Auswahl behalten, sonst den gespeicherten Wert des Eintrags
+    // übernehmen. Liefert der Treffer das Feld nicht mit, leer lassen (= wird nicht überschrieben).
+    const storedOr = (key, current, preset) => {
+      if (current && current !== preset) return current;
+      return key in m ? toStr(m[key]).toLowerCase() || preset : "";
+    };
     setV((prev) => ({
       ...prev,
+      page_num_pos: storedOr("page_num_pos", prev.page_num_pos, DEFAULT_PAGE_NUM_POS),
+      language: storedOr("language", prev.language, DEFAULT_LANGUAGE),
+      last_word: prev.last_word || toStr(m.last_word),
+      last_word_p75: prev.last_word_p75 || toStr(m.last_word_p75),
       pages: toStr(m.pages ?? prev.pages),
       isbn13: toStr(m.isbn13 ?? prev.isbn13),
       isbn10: toStr(m.isbn10 ?? prev.isbn10),
@@ -1255,8 +1247,8 @@ const pages = parseIntOrNull(v.pages);
 if (!isEdit && (pages == null || pages < 0)) {
   throw new Error("Pages ist erforderlich (0 = keine Seitenzahl).");
 }
-    // Registrierung (nicht Wishlist): Pflichtfelder. Höhe, Position der
-    // Seitenzahl, Kapitel und letztes Wort werden nicht mehr abgefragt.
+    // Registrierung (nicht Wishlist): Pflichtfelder. Position der Seitenzahl und
+    // letzte Wörter sind freiwillig; Höhe und Kapitel werden nicht abgefragt.
     if (prepare && !liveReady) {
       throw new Error(`Noch nicht live-fähig, es fehlt: ${liveCheck.filter((c) => !c.ok && !c.soft).map((c) => c.label).join(", ")}.`);
     }
@@ -1393,27 +1385,36 @@ if (!isEdit && (pages == null || pages < 0)) {
       if (!isEdit || n !== parseIntOrNull(prevRaw)) payload[k] = n;
     }
 
-    // Nur im Bearbeiten-Modus: Höhe, Position der Seitenzahl, Kapitel, letztes Wort.
-    // Bei der Registrierung werden diese Felder nicht mehr abgefragt.
+    // Position der Seitenzahl, letztes Wort auf Seite 75 und im ganzen Buch
+    {
+      const pos = String(v.page_num_pos || "").trim().toLowerCase();
+      const posPrev = String(initial.page_num_pos || "").trim().toLowerCase();
+      if (pos && !isValidPageNumPos(pos)) throw new Error(`Position der Seitenzahl „${pos}“ ungültig.`);
+      if (isEdit) {
+        if (pos !== posPrev) payload.page_num_pos = pos || null;
+      } else if (pos && !(createReadingStatus === "wishlist" && pos === DEFAULT_PAGE_NUM_POS)) {
+        // Wunschliste: Buch liegt nicht vor -> reine Vorbelegung nicht speichern
+        payload.page_num_pos = pos;
+      }
+
+      for (const k of ["last_word_p75", "last_word"]) {
+        const next = String(v[k] || "").trim() || null;
+        const prev = String(initial[k] || "").trim() || null;
+        if (isEdit ? next !== prev : next !== null) payload[k] = next;
+      }
+    }
+
+    // Nur im Bearbeiten-Modus: Höhe und Kapitel.
     if (isEdit) {
       const h = parseFloatOrNull(v.height_cm);
       const hPrev = parseFloatOrNull(initial.height_cm);
       if (String(v.height_cm ?? "").trim() && h === null) throw new Error("Höhe ist keine gültige Zahl.");
       if (h !== hPrev) payload.height_cm = h;
 
-      const pos = String(v.page_num_pos || "").trim().toLowerCase();
-      const posPrev = String(initial.page_num_pos || "").trim().toLowerCase();
-      if (pos && !isValidPageNumPos(pos)) throw new Error(`Position der Seitenzahl „${pos}“ ungültig.`);
-      if (pos !== posPrev) payload.page_num_pos = pos || null;
-
       const chRaw = String(v.chapters ?? "").trim();
       const ch = parseIntOrNull(chRaw);
       if (chRaw && (ch === null || ch < 0)) throw new Error("Kapitel ist keine gültige Zahl.");
       if (ch !== parseIntOrNull(initial.chapters)) payload.chapters = ch;
-
-      const lw = String(v.last_word || "").trim() || null;
-      const lwPrev = String(initial.last_word || "").trim() || null;
-      if (lw !== lwPrev) payload.last_word = lw;
     }
 
     {
@@ -1587,7 +1588,7 @@ if (!isEdit && (pages == null || pages < 0)) {
   // Wie viele Zusatzangaben (Enrichment) sind schon eingetragen? Reine Vorbelegungen zählen nicht.
   const enrichCount = (() => {
     const keys = [
-      "year_first_published", "language",
+      "year_first_published",
       "action_continent", "action_country", "action_state", "action_city", "action_place_fictional",
       "action_time_year", "author_birth_date", "author_death_date", "place_of_birth", "male_female",
       "published_titles", "number_of_millionsellers", "title_keyword", "title_keyword2", "title_keyword3",
@@ -2096,6 +2097,13 @@ select.bfd-enr-field {
   padding: 0 0.3em;
   cursor: pointer;
 }
+/* Letzte Wörter: kleinere Schrift, damit auch lange Wörter ganz sichtbar sind */
+.bfd-word-field {
+  font-size: 0.5em;
+  height: 1.9em; /* = 0.95em der großen Eingabefelder */
+  line-height: 1;
+  padding: 0 0.2em;
+}
 .bfd-enr-textarea {
   height: 1.9em;
   line-height: 0.95;
@@ -2326,25 +2334,6 @@ select.bfd-enr-field {
               title="Was das Buch auf dem Flohmarkt gekostet hat – für das Preis-Roulette im Live"
               onChange={(e) => setField("purchase_price", String(e.target.value || "").replace(/[^\d,.]/g, "").slice(0, 8))}
             />
-          </label>
-          <label className="bfd-enr-cell" style={{ flex: "1 1 5ch" }}>
-            <span className="bfd-enr-label">Sprache</span>
-            <select
-              className="bfd-input bfd-enr-field"
-              value={v.language}
-              disabled={busy}
-              aria-label="Sprache des Buchs"
-              title="Sprache des Buchs (leer = Deutsch bei Neuanlage)"
-              onChange={(e) => setField("language", e.target.value)}
-            >
-              <option value="">Sprache</option>
-              {v.language && !LANGUAGE_OPTIONS.some((l) => l.value === v.language) ? (
-                <option value={v.language}>{v.language}</option>
-              ) : null}
-              {LANGUAGE_OPTIONS.map((l) => (
-                <option key={l.value} value={l.value}>{l.label}</option>
-              ))}
-            </select>
           </label>
           <label className="bfd-enr-cell" style={{ flex: "1 1 5ch" }}>
             <span className="bfd-enr-label">Originalsprache</span>
@@ -2784,9 +2773,64 @@ select.bfd-enr-field {
     ) : (
     <>
     <div className="bfd-top-frame">
-  {/* Seitenzahl (Position, letztes Wort, Kapitel werden nicht mehr abgefragt) */}
-  <div className="bfd-row">
-    <input {...fieldProps("pages", "Pages", { inputMode: "numeric", style: { width: "3.0ch" }, required: !isEdit, title: "Letzte Seite, die mit einer Seitenzahl bedruckt ist (0 = keine Seitenzahl)" })} />
+  {/* Seitenzahl, Position der Seitenzahl, Sprache des Exemplars */}
+  <div className="bfd-enr-row">
+    <label className="bfd-enr-cell">
+      <span className="bfd-enr-label">Seiten</span>
+      <input {...fieldProps("pages", "Pages", { inputMode: "numeric", style: { width: "3.0ch" }, required: !isEdit, title: "Letzte Seite, die mit einer Seitenzahl bedruckt ist (0 = keine Seitenzahl)" })} />
+    </label>
+    <label className="bfd-enr-cell" style={{ flex: "1 1 4ch" }}>
+      <span className="bfd-enr-label">Position der Seitenzahl</span>
+      <select
+        className="bfd-input bfd-enr-field"
+        value={String(v.page_num_pos || "").toLowerCase()}
+        disabled={busy}
+        title={PAGE_NUM_POS_HELP}
+        onChange={(e) => setField("page_num_pos", e.target.value)}
+      >
+        <option value="">–</option>
+        {PAGE_NUM_POSITIONS.map((p) => (
+          <option key={p.value} value={p.value}>{p.label}</option>
+        ))}
+      </select>
+    </label>
+    <label className="bfd-enr-cell" style={{ flex: "1 1 4ch" }}>
+      <span className="bfd-enr-label">Sprache des Buchs</span>
+      <select
+        className="bfd-input bfd-enr-field"
+        value={v.language}
+        disabled={busy}
+        title="Sprache dieses Exemplars"
+        onChange={(e) => setField("language", e.target.value)}
+      >
+        <option value="">–</option>
+        {v.language && !LANGUAGE_OPTIONS.some((l) => l.value === v.language) ? (
+          <option value={v.language}>{v.language}</option>
+        ) : null}
+        {LANGUAGE_OPTIONS.map((l) => (
+          <option key={l.value} value={l.value}>{l.label}</option>
+        ))}
+      </select>
+    </label>
+  </div>
+
+  <div className="bfd-enr-row">
+    {[
+      ["last_word_p75", "Letztes Wort auf Seite 75", "Letztes Wort auf Seite 75 (leer lassen, wenn es keine Seite 75 gibt)"],
+      ["last_word", "Letztes Wort im Buch", "Letztes Wort im ganzen Buch (00 = kein Text)"],
+    ].map(([key, label, title]) => (
+      <label className="bfd-enr-cell" style={{ flex: "1 1 4ch" }} key={key}>
+        <span className="bfd-enr-label">{label}</span>
+        <input
+          {...fieldProps(key, "", { className: "bfd-input bfd-enr-field bfd-word-field" })}
+          title={title}
+          maxLength={100}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+      </label>
+    ))}
   </div>
 
   <div className="bfd-row bfd-tight-row">
@@ -2807,7 +2851,7 @@ select.bfd-enr-field {
         className="bfd-btn bfd-btn-enrich"
         disabled={busy}
         onClick={() => setView("enrich")}
-        title="Weitere Angaben: Erscheinungsjahr, Sprache, Handlungsort, Epoche, Autor-Daten, Stichworte …"
+        title="Weitere Angaben: Erscheinungsjahr, Originalsprache, Handlungsort, Epoche, Autor-Daten, Stichworte …"
       >
         <span>Enrichment ›</span>
         <span className="bfd-enrich-count">
@@ -2986,7 +3030,7 @@ select.bfd-enr-field {
     </div>
   </div>
 
-  {/* Nur beim Bearbeiten: alle vorhandenen Felder (bei der Registrierung nicht abgefragt) */}
+  {/* Nur beim Bearbeiten: Höhe und Kapitel (bei der Registrierung nicht abgefragt) */}
   {isEdit ? (
     <div className="bfd-row bfd-tight-row" style={{ gap: "0.1em" }}>
       <input
@@ -2994,30 +3038,10 @@ select.bfd-enr-field {
         title="Höhe in cm"
         aria-label="Höhe in cm"
       />
-      <select
-        className="bfd-input"
-        value={String(v.page_num_pos || "").toLowerCase()}
-        disabled={busy}
-        title={PAGE_NUM_POS_HELP}
-        aria-label="Position der Seitenzahl"
-        style={{ width: "2.2ch", fontSize: "clamp(40px, 6vw, 70px)", height: "calc(clamp(76px, 12vw, 138px) * 0.95)", cursor: "pointer" }}
-        onChange={(e) => setField("page_num_pos", e.target.value)}
-      >
-        <option value="">Pos</option>
-        {PAGE_NUM_POSITIONS.map((p) => (
-          <option key={p.value} value={p.value}>{p.value} – {p.label}</option>
-        ))}
-      </select>
       <input
         {...fieldProps("chapters", "Kap", { inputMode: "numeric", style: { width: "2.2ch" } })}
         title="Kapitel (0 = keine)"
         aria-label="Kapitel"
-      />
-      <input
-        {...fieldProps("last_word", "Letztes Wort", { className: "bfd-input", style: { flex: "1 1 0", minWidth: 0, width: 0 } })}
-        autoCapitalize="off"
-        title="Letztes Wort im ganzen Buch (00 = kein Text)"
-        aria-label="Letztes Wort"
       />
     </div>
   ) : null}

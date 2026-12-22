@@ -137,6 +137,17 @@ function makeTitleKeyword(title) {
       .slice(0, 100);
     return s || null;
   }
+  // Letztes Wort auf Seite 75. Fehlt die Spalte noch (Migration V20261222_01), lieber
+  // ablehnen als die Eingabe stillschweigend verlieren.
+  function lastWordP75ForSave(cols, v) {
+    const word = normalizeLastWord(v);
+    if (word && !cols.has("last_word_p75")) {
+      const err = new Error("missing column books.last_word_p75");
+      err.code = "last_word_p75_unavailable";
+      throw err;
+    }
+    return word;
+  }
   // phys_code: BBB HHH SSSS PP KKK WW, z. B. 1252100950or024st (Leerzeichen erlaubt)
   const PHYS_CODE_RE = /^[0-9]{10}(ol|om|or|ml|mr|ul|um|ur|00)[0-9]{3}([a-z][a-z0]|00)$/;
   function normalizePhysCode(v) {
@@ -440,6 +451,7 @@ sub: row.subgenre_abbr ?? row.sub_genre ?? null,
       chapters: row.chapters ?? null,
       last_word: row.last_word ?? null,
       last_word_code: row.last_word_code ?? null,
+      last_word_p75: row.last_word_p75 ?? null,
       phys_code: row.phys_code ?? null,
       year_first_published: row.year_first_published ?? null,
       first_publish_year: row.year_first_published ?? null,
@@ -890,6 +902,13 @@ action_time_year: row.action_time_year ?? null,
     // our own validation errors (e.g. normalizeCopyLanguage)
     if (code === "invalid_author_date") {
       return res.status(400).json({ error: "invalid_author_date", message: "Ungültiges Datum beim Autor (z. B. 1947 oder 03.05.1999)." });
+    }
+    if (code === "last_word_p75_unavailable") {
+      return res.status(503).json({
+        error: "last_word_p75_unavailable",
+        message:
+          "„Letztes Wort auf Seite 75“ kann noch nicht gespeichert werden: Die Datenbank-Migration V20261222_01 fehlt (nach dem Einspielen bis zu 5 Minuten warten).",
+      });
     }
     if (code === "invalid_language") {
       return res.status(400).json({ error: "invalid_language", message: "Ungültige Sprache (z. B. de, en, fr)." });
@@ -1613,6 +1632,29 @@ title_keyword: "b.title_keyword",
       where.push(`b.pages = $${params.length}`);
     }
 
+    // Merkmale des Exemplars – getrennt: Wort auf Seite 75 / letztes Wort im Buch.
+    // Wörter: Anfang genügt ("hau" findet "Haus"), Groß-/Kleinschreibung egal.
+    for (const col of ["last_word_p75", "last_word"]) {
+      const word = normalizeLastWord(req.query[col]);
+      if (!word) continue;
+      if (!(await getColumns(pool, "books")).has(col)) {
+        where.push("false"); // Migration fehlt noch -> kein Buch hat den Wert
+        continue;
+      }
+      params.push(`${word.replace(/[\\%_]/g, "\\$&")}%`);
+      where.push(`b.${col} ILIKE $${params.length}`);
+    }
+    const pageNumPosEq = normalizePageNumPos(req.query.page_num_pos);
+    if (pageNumPosEq) {
+      params.push(pageNumPosEq);
+      where.push(`b.page_num_pos = $${params.length}`);
+    }
+    const languageEq = normalizeStr(req.query.language);
+    if (languageEq) {
+      params.push(languageEq.toLowerCase());
+      where.push(`lower(b.language) = $${params.length}`);
+    }
+
     const statusRaw = normalizeStr(req.query.status || req.query.reading_status);
     if (statusRaw) {
       const parts = String(statusRaw)
@@ -2318,7 +2360,7 @@ return res.json({
       if (!publisherOk) missingFields.push("publisher");
       // pages is required, but 0 is a valid entry (book without page numbers)
       if (!Number.isFinite(pagesVal) || pagesVal < 0) missingFields.push("pages");
-      // page_num_pos, chapters, last_word are no longer asked for (existing values stay)
+      // page_num_pos, last_word, last_word_p75 and chapters are optional (existing values stay)
       if (missingFields.length) {
         return res.status(400).json({ error: "missing_required_fields", fields: missingFields });
       }
@@ -2539,6 +2581,7 @@ sub_genre_id: normalizeInt(body.sub_genre_id),
           page_num_pos: normalizePageNumPos(body.page_num_pos),
           chapters: normalizeChapters(body.chapters),
           last_word: normalizeLastWord(body.last_word),
+          last_word_p75: lastWordP75ForSave(cols, body.last_word_p75),
           year_first_published: normalizeInt(body.year_first_published ?? body.first_publish_year),
           // "Ausgabe von" (Jahr dieser Ausgabe) – nur mitschicken, wenn gesetzt,
           // damit das Anlegen auch vor der Migration V20261218_01 funktioniert
@@ -2908,6 +2951,7 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
       if (body.page_num_pos !== undefined) updates.page_num_pos = normalizePageNumPos(body.page_num_pos);
       if (body.chapters !== undefined) updates.chapters = normalizeChapters(body.chapters);
       if (body.last_word !== undefined) updates.last_word = normalizeLastWord(body.last_word);
+      if (body.last_word_p75 !== undefined) updates.last_word_p75 = lastWordP75ForSave(cols, body.last_word_p75);
       if ((body.year_first_published ?? body.first_publish_year) !== undefined) {
         updates.year_first_published = normalizeInt(body.year_first_published ?? body.first_publish_year);
       }
@@ -3123,7 +3167,7 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
         if (!publisherOk) missingFields.push("publisher");
         // pages is required, but 0 is a valid entry (book without page numbers)
         if (!Number.isFinite(pagesVal) || pagesVal < 0) missingFields.push("pages");
-        // page_num_pos, chapters, last_word are no longer asked for (existing values stay)
+        // page_num_pos, last_word, last_word_p75 and chapters are optional (existing values stay)
         if (missingFields.length) {
           await client.query("ROLLBACK");
           return res.status(400).json({ error: "missing_required_fields", fields: missingFields });
@@ -3261,6 +3305,7 @@ if (
       if (body.page_num_pos !== undefined) updates.page_num_pos = normalizePageNumPos(body.page_num_pos);
       if (body.chapters !== undefined) updates.chapters = normalizeChapters(body.chapters);
       if (body.last_word !== undefined) updates.last_word = normalizeLastWord(body.last_word);
+      if (body.last_word_p75 !== undefined) updates.last_word_p75 = lastWordP75ForSave(cols, body.last_word_p75);
       if ((body.year_first_published ?? body.first_publish_year) !== undefined) {
         updates.year_first_published = normalizeInt(body.year_first_published ?? body.first_publish_year);
       }
@@ -3699,6 +3744,7 @@ if ((patch.sub_genre_abbr ?? patch.subgenre_abbr) !== undefined) {
       if (patch.page_num_pos !== undefined) updates.page_num_pos = normalizePageNumPos(patch.page_num_pos);
       if (patch.chapters !== undefined) updates.chapters = normalizeChapters(patch.chapters);
       if (patch.last_word !== undefined) updates.last_word = normalizeLastWord(patch.last_word);
+      if (patch.last_word_p75 !== undefined) updates.last_word_p75 = lastWordP75ForSave(cols, patch.last_word_p75);
       if ((patch.year_first_published ?? patch.first_publish_year) !== undefined) {
         updates.year_first_published = normalizeInt(patch.year_first_published ?? patch.first_publish_year);
       }

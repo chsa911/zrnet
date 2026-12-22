@@ -59,3 +59,26 @@ export function languageName(code, locale) {
     return c;
   }
 }
+
+// Sprache des Exemplars (books.language) – Backend erwartet ISO-Code wie "de" oder "pt-br"
+export const LANGUAGE_OPTIONS = [
+  { value: "de", label: "Deutsch" },
+  { value: "en", label: "Englisch" },
+  { value: "fr", label: "Französisch" },
+  { value: "es", label: "Spanisch" },
+  { value: "it", label: "Italienisch" },
+  { value: "nl", label: "Niederländisch" },
+  { value: "pt", label: "Portugiesisch" },
+  { value: "sv", label: "Schwedisch" },
+  { value: "da", label: "Dänisch" },
+  { value: "no", label: "Norwegisch" },
+  { value: "fi", label: "Finnisch" },
+  { value: "pl", label: "Polnisch" },
+  { value: "cs", label: "Tschechisch" },
+  { value: "ru", label: "Russisch" },
+  { value: "tr", label: "Türkisch" },
+  { value: "el", label: "Griechisch" },
+  { value: "la", label: "Latein" },
+  { value: "ja", label: "Japanisch" },
+  { value: "zh", label: "Chinesisch" },
+];

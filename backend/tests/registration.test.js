@@ -65,6 +65,8 @@ d("registration is persisted or reported as error", () => {
       page_num_pos: "ul",
       chapters: 12,
       last_word: "Ende",
+      last_word_p75: "Haus.",
+      language: "en",
     };
   });
 
@@ -106,6 +108,9 @@ d("registration is persisted or reported as error", () => {
     expect(book.registered_at).not.toBeNull();
     expect(book.reading_status).toBe("in_progress");
     expect(book.last_word).toBe("Ende");
+    expect(book.last_word_p75).toBe("Haus");
+    expect(book.page_num_pos).toBe("ul");
+    expect(book.language).toBe("en");
 
     const attempt = await lastAttempt(title);
     expect(attempt?.status).toBe("success");
