@@ -11,6 +11,8 @@ import BookForm from "../components/BookFormSwitcher";
 import KeywordCell from "../components/KeywordCell";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { coverUrl } from "../utils/covers";
+import { PAGE_NUM_POSITIONS, pageNumPosLabel } from "../utils/pageNumPos";
+import { LANGUAGE_OPTIONS } from "../utils/bookLanguages";
 
 const API_ROOT = import.meta.env.VITE_API_ROOT || "";
 
@@ -42,6 +44,19 @@ const getGenreTitle = (b) =>
 
 const getSubgenreTitle = (b) =>
   b?.subgenre_name ?? b?.subgenre ?? b?.subgenre_abbr ?? b?.subgenre_code ?? "";
+
+// Filter nach Merkmalen des Exemplars (eigene Zeile unter der Suche)
+const EMPTY_COPY_FILTERS = { last_word_p75: "", last_word: "", page_num_pos: "", language: "" };
+
+// Zeigt zu den aktiven Filtern die gespeicherten Werte, damit Treffer erkennbar sind
+function copyFilterInfo(b, q) {
+  return [
+    q.last_word_p75 && `S. 75: ${b?.last_word_p75 || "—"}`,
+    q.last_word && `Buchende: ${b?.last_word || "—"}`,
+    q.page_num_pos && `Seitenzahl: ${pageNumPosLabel(b?.page_num_pos) || "—"}`,
+    q.language && `Sprache: ${LANGUAGE_OPTIONS.find((l) => l.value === b?.language)?.label || b?.language || "—"}`,
+  ].filter(Boolean).join(" · ");
+}
 
 const REGION_OPTIONS = [
   { value: "0", label: "Asien" },
@@ -311,6 +326,7 @@ export default function SearchUpdatePage() {
     const qParam = searchParams.get("q") || "";
     return pagesParam ? String(pagesParam) : qParam;
   });
+  const [copyFilters, setCopyFilters] = useState(EMPTY_COPY_FILTERS);
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -428,6 +444,18 @@ export default function SearchUpdatePage() {
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
   }, [searchText]);
 
+  // Merkmal-Filter verzögert übernehmen (nicht bei jedem Tastendruck laden)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setQ((prev) =>
+        Object.keys(copyFilters).every((k) => (prev[k] || "") === copyFilters[k].trim())
+          ? prev
+          : { ...prev, ...Object.fromEntries(Object.entries(copyFilters).map(([k, val]) => [k, val.trim()])), page: 1 }
+      );
+    }, 250);
+    return () => clearTimeout(t);
+  }, [copyFilters]);
+
   useEffect(() => {
     let cancelled = false;
     async function loadBooks() {
@@ -447,7 +475,7 @@ export default function SearchUpdatePage() {
     }
     loadBooks();
     return () => { cancelled = true; };
-  }, [q.page, q.limit, q.sortBy, q.order, q.q, q.pages, q.status, q.distinct, refreshTick]);
+  }, [q.page, q.limit, q.sortBy, q.order, q.q, q.pages, q.status, q.distinct, q.last_word_p75, q.last_word, q.page_num_pos, q.language, refreshTick]);
 
   // fetch wrapper for the bulk "by-title" endpoints: throws on HTTP errors
   async function patchJsonOrThrow(url, body) {
@@ -685,6 +713,11 @@ export default function SearchUpdatePage() {
         .su-cell:last-child { border-right: 0; }
         .su-cell--search { grid-column: 1 / 4; background: #fff; }
         .su-cell--filters { grid-column: 4 / 19; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: #e9e9e9; padding: 12px; }
+        .su-copy-filters { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 8px 12px 10px; border-top: 4px solid #666; background: #e9e9e9; }
+        .su-copy-filters label { display: grid; gap: 3px; flex: 1 1 170px; max-width: 260px; font-size: 13px; font-weight: 800; color: #555; }
+        .su-copy-filters .su-filter { width: 100%; max-width: none; box-sizing: border-box; }
+        .su-copy-filters button.su-filter { width: auto; cursor: pointer; }
+        .su-copy-filters button.su-filter:disabled { opacity: .45; cursor: default; }
         .su-search-input { width: 100%; border: 0; outline: 0; background: transparent; color: #111; font: inherit; line-height: 1; padding: 0; }
         .su-search-input::placeholder { color: #9a9a9a; opacity: 1; }
         .su-history-trigger { flex: 0 0 auto; margin-left: 10px; border: 3px solid #666; background: #fff; color: #111; font-size: 13px; font-weight: 850; padding: 8px 10px; cursor: pointer; white-space: nowrap; }
@@ -851,6 +884,44 @@ export default function SearchUpdatePage() {
               <option value={50}>50</option>
             </select>
           </div>
+          <div className="su-copy-filters">
+            {[["last_word_p75", "Letztes Wort auf Seite 75"], ["last_word", "Letztes Wort im Buch"]].map(([key, label]) => (
+              <label key={key}>
+                {label}
+                <input
+                  className="su-filter"
+                  value={copyFilters[key]}
+                  maxLength={100}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  title="Der Wortanfang genügt, Groß-/Kleinschreibung ist egal"
+                  onChange={(e) => { const val = e.target.value; setCopyFilters((p) => ({ ...p, [key]: val })); }}
+                />
+              </label>
+            ))}
+            {[["page_num_pos", "Position der Seitenzahl", PAGE_NUM_POSITIONS], ["language", "Sprache des Buchs", LANGUAGE_OPTIONS]].map(([key, label, options]) => (
+              <label key={key}>
+                {label}
+                <select
+                  className="su-filter"
+                  value={copyFilters[key]}
+                  onChange={(e) => { const val = e.target.value; setCopyFilters((p) => ({ ...p, [key]: val })); }}
+                >
+                  <option value="">Alle</option>
+                  {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              </label>
+            ))}
+            <button
+              type="button"
+              className="su-filter"
+              disabled={!Object.values(copyFilters).some(Boolean)}
+              onClick={() => setCopyFilters(EMPTY_COPY_FILTERS)}
+            >
+              ✕ Filter leeren
+            </button>
+          </div>
         </form>
 
         <div className="su-header-row">
@@ -918,6 +989,7 @@ export default function SearchUpdatePage() {
                   <div className="su-cell su-title" title={b?.title_display || "—"}>
                     <span className="su-text">
                       <InlineEditable value={b?.title_keyword ?? ""} disabled={isBusy} onSave={(val) => saveActionField(b, "title_keyword", val)} />
+                      {copyFilterInfo(b, q) ? <span className="su-sub" title={copyFilterInfo(b, q)}>{copyFilterInfo(b, q)}</span> : null}
                     </span>
                     {Number(b?.title_copies) > 1 ? (
                       <button
