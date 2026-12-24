@@ -34,6 +34,7 @@ const LivePage = lazy(() => import("./pages/LivePage"));
 const LiveControlPage = lazy(() => import("./pages/LiveControlPage"));
 const LiveBoxPage = lazy(() => import("./pages/LiveBoxPage"));
 const LiveImportPage = lazy(() => import("./pages/LiveImportPage"));
+const AdminCoverReviewPage = lazy(() => import("./pages/AdminCoverReviewPage"));
 
 // Admin-only widgets shown on every admin page
 const ActivitiesToday = lazy(() => import("./components/ActivitiesToday"));
@@ -173,6 +174,7 @@ export default function App() {
       <Route path="/live/control" element={<RequireAdmin><LiveControlPage /></RequireAdmin>} />
       <Route path="/live/box" element={<RequireAdmin><LiveBoxPage /></RequireAdmin>} />
       <Route path="/live/import" element={<RequireAdmin><LiveImportPage /></RequireAdmin>} />
+      <Route path="/admin/cover-review" element={<RequireAdmin><AdminCoverReviewPage /></RequireAdmin>} />
 
       {/* ✅ Make the layout route explicit */}
       <Route path="/" element={<Layout />}>

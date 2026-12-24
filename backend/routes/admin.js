@@ -947,6 +947,19 @@
       // des Servers: /live/state fragt die Datenbank nicht ab (Neon darf schlafen) und ist
       // nach einem Neustart einfach "verdeckt". Pro Buch: neues Buch = wieder verdeckt.
       const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+      // Live zeigt immer das aktive Cover (normalized/, bei alten Büchern covers/<id>.jpg),
+      // nie das Rohfoto (raw/).
+      // Cache-Schlüssel = Änderungszeit der Datei, damit ein neu zugeschnittenes Cover sofort erscheint
+      const liveCover = (id, v) => {
+        const u = require("../utils/covers").resolveCoverUrl(id) || `/uploads/covers/normalized/${id}.jpg`;
+        let mt = 0;
+        try {
+          const UP_ROOT = process.env.UPLOAD_ROOT || require("path").resolve(__dirname, "../../uploads");
+          mt = Math.round(require("fs").statSync(require("path").join(UP_ROOT, u.replace(/^\/uploads\//, "").split("?")[0])).mtimeMs);
+        } catch {}
+        const key = mt || v;
+        return key ? `${u}${u.includes("?") ? "&" : "?"}v=${key}` : u;
+      };
       const liveState = {
         since: null, // "YYYY-MM-DD" (Europe/Berlin); null = alle fürs Live vorbereiteten Bücher
         yearBookId: null, // Jahr dieses Buchs ist aufgedeckt
@@ -956,7 +969,14 @@
         roulette: null, // Roulette: { bookId, kind: "price"|"year", segs, target, dur, jitter, at }
         celebrate: null, // Feuerwerk: { name, at }
         reading: null, // Probelesen: { bookId, minutes, at }
-        result: null, // Entscheidung: { kind: "keep"|"trash", bookId, title, author, cover, barcode, at }
+        result: null, // Entscheidung: { kind: "keep"|"stay"|"trash", bookId, title, author, cover, barcode, at }
+        // Tryout: "new" = Warteschlange der fürs Live vorbereiteten Bücher (in_stock),
+        //         "stock" = Bestand (in_progress, Cover schon ab): Buch wird per Barcode geladen,
+        //         die Zuschauer sehen erst nur das Seitenbündel, dann wird das Cover aufgedeckt.
+        mode: "new",
+        stockBookId: null,
+        stockRevealed: false,
+        coverFix: null, // Cover-Werkstatt im Live: { bookId, phase: "working"|"done", before, after, at }
         at: 0,
       };
       const publicState = () => ({
@@ -969,6 +989,10 @@
         celebrate: liveState.celebrate,
         reading: liveState.reading,
         result: liveState.result,
+        mode: liveState.mode,
+        stockBookId: liveState.stockBookId,
+        stockRevealed: liveState.stockRevealed,
+        coverFix: liveState.coverFix,
         at: liveState.at,
       });
 
@@ -1071,7 +1095,7 @@
         const pool = req.app.get("pgPool");
         if (!pool) return res.status(500).json({ error: "pgPool missing" });
         const bookId = String(req.body?.bookId || "").trim();
-        const kind = req.body?.kind === "keep" ? "keep" : req.body?.kind === "trash" ? "trash" : null;
+        const kind = ["keep", "stay", "trash"].includes(req.body?.kind) ? req.body.kind : null;
         if (!UUID_RE.test(bookId) || !kind) return res.status(400).json({ error: "invalid_input" });
         try {
           const { rows } = await pool.query(
@@ -1089,7 +1113,7 @@
           );
           const r = rows[0];
           if (!r) return res.status(404).json({ error: "not_found" });
-          const expected = kind === "keep" ? "in_progress" : "abandoned";
+          const expected = kind === "trash" ? "abandoned" : "in_progress";
           if (r.status !== expected) {
             return res.status(409).json({ error: "status_mismatch", message: `Buch ist "${r.status}", erwartet "${expected}".` });
           }
@@ -1099,17 +1123,208 @@
             bookId,
             title: r.title || null,
             author: r.author || null,
-            cover: `/uploads/covers/normalized/${r.id}.jpg?v=${v}`,
+            cover: liveCover(r.id, v),
             barcode: kind === "keep" ? r.barcode || null : null,
             at: Date.now(),
           };
           if (liveState.reading?.bookId === bookId) liveState.reading = null;
+          // Bestand: nach dem Urteil wartet die Ansicht auf das nächste Bündel
+          if (liveState.stockBookId === bookId) {
+            liveState.stockBookId = null;
+            liveState.stockRevealed = false;
+          }
           liveState.at = liveState.result.at;
           return res.json(publicState());
         } catch (e) {
           console.error("POST /api/admin/live/result error", e);
           return res.status(500).json({ error: "live_result_failed" });
         }
+      });
+
+      // ---------- Cover-Werkstatt (services/coverCrop.js) ----------
+      // Rohfoto -> automatischer Vorschlag -> Bestätigung/Korrektur -> aktives Cover.
+      const coverCrop = require("../services/coverCrop");
+      const { resolveCoverUrl } = require("../utils/covers");
+      const validQuad = (q) =>
+        Array.isArray(q) &&
+        q.length === 4 &&
+        q.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isFinite(n) && n >= -0.05 && n <= 1.05));
+
+      // GET /api/admin/covers/crop/:id  – Stand + Vorschlag (wird beim ersten Aufruf erzeugt, ~1–2 s)
+      router.get("/covers/crop/:id", async (req, res) => {
+        const id = String(req.params.id || "");
+        if (!UUID_RE.test(id)) return res.status(400).json({ error: "invalid_book_id" });
+        try {
+          let info = coverCrop.info(id);
+          if (!info.raw) return res.status(404).json({ error: "no_photo", message: "Kein Cover-Foto vorhanden." });
+          if (!info.state) {
+            await coverCrop.propose(id);
+            info = coverCrop.info(id);
+          }
+          return res.json({ ...info, active: resolveCoverUrl(id) || null });
+        } catch (e) {
+          console.error("GET /api/admin/covers/crop error", e);
+          return res.status(500).json({ error: "crop_failed", message: String(e?.message || e) });
+        }
+      });
+
+      // POST /api/admin/covers/crop/:id/propose  – automatisch neu erkennen
+      router.post("/covers/crop/:id/propose", async (req, res) => {
+        const id = String(req.params.id || "");
+        if (!UUID_RE.test(id)) return res.status(400).json({ error: "invalid_book_id" });
+        try {
+          const r = await coverCrop.propose(id, { force: true });
+          if (!r) return res.status(404).json({ error: "no_photo" });
+          return res.json({ ...coverCrop.info(id), active: resolveCoverUrl(id) || null });
+        } catch (e) {
+          console.error("POST /api/admin/covers/crop/propose error", e);
+          return res.status(500).json({ error: "crop_failed", message: String(e?.message || e) });
+        }
+      });
+
+      // POST /api/admin/covers/crop/:id/accept  { quad?, rot? }
+      //   Ohne quad: der gespeicherte Vorschlag ("✔ Passt"). Wird das aktive Cover (Website + Live).
+      //   Läuft das Buch gerade im Live, zeigt die Live-Ansicht Vorher -> Nachher.
+      router.post("/covers/crop/:id/accept", async (req, res) => {
+        const id = String(req.params.id || "");
+        if (!UUID_RE.test(id)) return res.status(400).json({ error: "invalid_book_id" });
+        try {
+          const st = coverCrop.info(id);
+          const quad = req.body?.quad ?? st.quad;
+          if (!validQuad(quad)) return res.status(400).json({ error: "invalid_quad" });
+          const rot = Math.round(Number(req.body?.rot ?? st.rot ?? 0)) || 0;
+          const before = liveState.coverFix?.bookId === id && liveState.coverFix.before ? liveState.coverFix.before : st.raw;
+          const r = await coverCrop.accept(id, quad, rot);
+          const pool = req.app.get("pgPool");
+          if (pool) await pool.query(`UPDATE public.books SET updated_at = now() WHERE id = $1::uuid`, [id]).catch(() => {});
+          // Vorher -> Nachher nur, wenn die Korrektur im Live angekündigt wurde (/live/coverfix);
+          // vor dem Aufdecken wird still korrigiert, damit das Cover nichts verrät.
+          if (liveState.coverFix?.bookId === id) {
+            liveState.coverFix = { bookId: id, phase: "done", before, after: r.cover, at: Date.now() };
+            liveState.at = Date.now();
+          }
+          return res.json({ ...coverCrop.info(id), active: r.cover });
+        } catch (e) {
+          console.error("POST /api/admin/covers/crop/accept error", e);
+          return res.status(500).json({ error: "crop_failed", message: String(e?.message || e) });
+        }
+      });
+
+      // POST /api/admin/live/coverfix  { bookId } | { stop: true }  – Live: "Restoring the cover …"
+      router.post("/live/coverfix", (req, res) => {
+        if (req.body?.stop) {
+          liveState.coverFix = null;
+        } else {
+          const bookId = String(req.body?.bookId || "");
+          if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_book_id" });
+          liveState.coverFix = { bookId, phase: "working", before: coverCrop.info(bookId).raw, after: null, at: Date.now() };
+        }
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // GET /api/admin/covers/review?scope=in_progress|in_stock|all&open=1&limit=48&offset=0
+      //   Prüfgalerie: Bücher mit Foto, Vorschlag und Stand (ungeprüfte zuerst).
+      router.get("/covers/review", async (req, res) => {
+        const pool = req.app.get("pgPool");
+        if (!pool) return res.status(500).json({ error: "pgPool missing" });
+        const scope = ["in_progress", "in_stock", "all"].includes(req.query.scope) ? req.query.scope : "in_progress";
+        const open = req.query.open !== "0";
+        const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 48));
+        const offset = Math.max(0, Number(req.query.offset) || 0);
+        try {
+          const { rows } = await pool.query(
+            `
+            SELECT b.id::text AS id, b.reading_status::text AS status,
+              COALESCE(NULLIF(b.title_display, ''), NULLIF(b.title_keyword, '')) AS title,
+              (SELECT a.name_display FROM public.authors a WHERE a.id = b.author_id) AS author
+            FROM public.books b
+            WHERE ($1 = 'all' AND b.reading_status::text IN ('in_progress', 'in_stock')) OR b.reading_status::text = $1
+            ORDER BY b.updated_at DESC NULLS LAST
+            `,
+            [scope]
+          );
+          const all = rows
+            .map((r) => ({ ...r, ...coverCrop.info(r.id), active: resolveCoverUrl(r.id) || null }))
+            .filter((r) => r.raw);
+          const list = open ? all.filter((r) => r.state !== "accepted") : all;
+          // Ungeprüft mit niedriger Sicherheit zuerst, dann ohne Vorschlag, dann der Rest
+          list.sort((a, b) => (a.conf ?? 2) - (b.conf ?? 2));
+          return res.json({
+            total: all.length,
+            accepted: all.filter((r) => r.state === "accepted").length,
+            open: all.filter((r) => r.state !== "accepted").length,
+            items: list.slice(offset, offset + limit),
+          });
+        } catch (e) {
+          console.error("GET /api/admin/covers/review error", e);
+          return res.status(500).json({ error: "review_failed" });
+        }
+      });
+
+      // POST /api/admin/live/mode  { mode: "new"|"stock" }  – Tryout mit neuen Büchern oder Bestand
+      router.post("/live/mode", (req, res) => {
+        const mode = req.body?.mode === "stock" ? "stock" : "new";
+        if (mode !== liveState.mode) {
+          liveState.mode = mode;
+          liveState.stockBookId = null;
+          liveState.stockRevealed = false;
+          liveState.reading = null;
+          liveState.roulette = null;
+        }
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/stock/load  { barcode }  – Bestand: Seitenbündel per Barcode laden.
+      //   Nur Bücher in_progress mit diesem (nicht freigegebenen) Barcode. Das Cover bleibt
+      //   verdeckt, bis /live/stock/reveal kommt.
+      router.post("/live/stock/load", async (req, res) => {
+        const pool = req.app.get("pgPool");
+        if (!pool) return res.status(500).json({ error: "pgPool missing" });
+        const code = String(req.body?.barcode ?? "").replace(/\s+/g, "").trim();
+        if (!code || code.length > 32) return res.status(400).json({ error: "invalid_barcode" });
+        try {
+          const { rows } = await pool.query(
+            `
+            SELECT b.id::text AS id, b.reading_status::text AS status,
+              COALESCE(NULLIF(b.title_display, ''), NULLIF(b.title_keyword, '')) AS title
+            FROM public.barcode_assignments ba
+            JOIN public.books b ON b.id = ba.book_id
+            WHERE lower(ba.barcode) = lower($1) AND ba.freed_at IS NULL
+            ORDER BY ba.assigned_at DESC NULLS LAST
+            LIMIT 1
+            `,
+            [code]
+          );
+          const r = rows[0];
+          if (!r) return res.status(404).json({ error: "not_found", message: `Kein Buch mit Barcode "${code}" gefunden.` });
+          if (r.status !== "in_progress") {
+            return res.status(409).json({ error: "not_in_progress", message: `"${r.title}" ist "${r.status}", nicht in_progress.` });
+          }
+          liveState.mode = "stock";
+          liveState.stockBookId = r.id;
+          liveState.stockRevealed = false;
+          liveState.coverFix = null;
+          liveState.reading = null;
+          liveState.roulette = null;
+          liveState.yearBookId = null;
+          liveState.storyBookId = null;
+          liveState.storyText = "";
+          liveState.at = Date.now();
+          return res.json({ ...publicState(), loaded: { id: r.id, title: r.title } });
+        } catch (e) {
+          console.error("POST /api/admin/live/stock/load error", e);
+          return res.status(500).json({ error: "live_stock_load_failed" });
+        }
+      });
+
+      // POST /api/admin/live/stock/reveal  { show: true|false }  – Cover + Buchkarte aufdecken
+      router.post("/live/stock/reveal", (req, res) => {
+        if (!liveState.stockBookId) return res.status(409).json({ error: "no_book_loaded" });
+        liveState.stockRevealed = req.body?.show !== false;
+        liveState.at = Date.now();
+        return res.json(publicState());
       });
 
       // POST /api/admin/live/later  { bookId }  – Buch ans Ende der Warteschlange ("Später")
@@ -1233,11 +1448,25 @@
         const pool = req.app.get("pgPool");
         if (!pool) return res.status(500).json({ error: "pgPool missing" });
         const { UP, QUEUE, ORDER, params } = liveQueueSql();
+        const stock = liveState.mode === "stock";
+        const control = req.query.control === "1";
         try {
           const { rows } = await pool.query(
             `
             SELECT
               b.id::text AS id,
+              NULLIF(b.original_title, '') AS original_title,
+              NULLIF(to_jsonb(b)->>'language', '') AS language,
+              NULLIF(to_jsonb(b)->>'original_language', '') AS original_language,
+              (SELECT tt.title FROM public.book_title_translations tt WHERE tt.book_id = b.id AND tt.locale = 'en') AS title_en,
+              (SELECT tt.title_kind FROM public.book_title_translations tt WHERE tt.book_id = b.id AND tt.locale = 'en') AS title_en_kind,
+              NULLIF(a.author_nationality, '') AS author_nationality,
+              a.birth_date::text AS author_birth,
+              a.death_date::text AS author_death,
+              (SELECT NULLIF(btrim(g.genre_display), '') FROM public.genres g WHERE g.id = b.genre_id) AS genre,
+              (SELECT ba.barcode FROM public.barcode_assignments ba
+                WHERE ba.book_id = b.id AND ba.freed_at IS NULL
+                ORDER BY ba.assigned_at DESC NULLS LAST LIMIT 1) AS barcode,
               COALESCE(NULLIF(b.title_display, ''), NULLIF(b.title_keyword, '')) AS title,
               NULLIF(b.subtitle_display, '') AS subtitle,
               a.name_display AS author,
@@ -1251,16 +1480,21 @@
             FROM public.books b
             LEFT JOIN public.authors a ON a.id = b.author_id
             LEFT JOIN public.publishers p ON p.id = b.publisher_id
-            WHERE b.id = (SELECT b.id ${QUEUE} ORDER BY ${ORDER} LIMIT 1)
+            WHERE ${stock ? "b.id = $1::uuid" : `b.id = (SELECT b.id ${QUEUE} ORDER BY ${ORDER} LIMIT 1)`}
             `,
-            params
+            stock ? [liveState.stockBookId || "00000000-0000-0000-0000-000000000000"] : params
           );
           // count braucht den Später-Parameter nicht, Postgres verlangt aber alle $n
-          const { rows: cnt } = await pool.query(
-            `SELECT count(*)::int AS n ${QUEUE} AND (cardinality($${params.length}::text[]) >= 0)`,
-            params
-          );
+          const { rows: cnt } = stock
+            ? await pool.query(`SELECT count(*)::int AS n FROM public.books b WHERE b.reading_status::text = 'in_progress'`)
+            : await pool.query(`SELECT count(*)::int AS n ${QUEUE} AND (cardinality($${params.length}::text[]) >= 0)`, params);
           const r = rows[0];
+          // Bestand, noch verdeckt: die Live-Ansicht bekommt nur die Id (für Roulette/Probelesen),
+          // nichts, was das Buch verrät. Die Steuerseite sieht alles.
+          if (r && stock && !liveState.stockRevealed && !control) {
+            res.setHeader("Cache-Control", "no-store");
+            return res.json({ book: { id: r.id, hidden: true }, remaining: cnt[0]?.n ?? 0, mode: "stock" });
+          }
           const v = r?.uploaded_at ? Date.parse(r.uploaded_at) || 0 : 0;
           res.setHeader("Cache-Control", "no-store");
           return res.json({
@@ -1274,16 +1508,27 @@
                   pages: r.pages ?? null,
                   year: r.year || null,
                   editionYear: r.edition_year || null,
+                  originalTitle: r.original_title || null,
+                  language: r.language || null,
+                  originalLanguage: r.original_language || null,
+                  titleEn: r.title_en || null,
+                  titleEnKind: r.title_en_kind || null,
+                  authorNationality: r.author_nationality || null,
+                  authorBirth: r.author_birth || null,
+                  authorDeath: r.author_death || null,
+                  genre: r.genre || null,
+                  barcode: stock ? r.barcode || null : null,
                   // Kommentar und Kaufpreis nur für die Steuerseite, nie für die Live-Ansicht
                   ...(req.query.control === "1"
                     ? { comment: r.comment || "", purchasePrice: r.purchase_price != null ? Number(r.purchase_price) : null }
                     : {}),
                   uploadedAt: r.uploaded_at,
-                  cover: `/uploads/covers/normalized/${r.id}.jpg?v=${v}`,
+                  cover: liveCover(r.id, v),
                 }
               : null,
             remaining: cnt[0]?.n ?? 0,
             since: liveState.since,
+            mode: liveState.mode,
           });
         } catch (e) {
           console.error("GET /api/admin/live/current error", e);

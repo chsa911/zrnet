@@ -33,6 +33,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { apiUrl } from "../api/apiRoot";
 import { registerExistingBook, updateBook } from "../api/books";
 import { previewBarcode } from "../api/barcodes";
+import CoverCropEditor from "../components/CoverCropEditor";
 
 const POLL_MS = 5_000;
 const MAX_RUNTIME_MS = 4 * 60 * 60_000;
@@ -58,7 +59,7 @@ const ROULETTE_TYPES = {
   Hardcover: [0.5, 1, 1.5, 2, 3, 4, 5, 8],
   "Rarität": [1, 2, 3, 5, 8, 10, 15, 20],
 };
-const euro = (n) => (Number.isInteger(n) ? `${n} €` : `${n.toFixed(2).replace(".", ",")} €`);
+const euro = (n) => (Number.isInteger(n) ? `€${n}` : `€${n.toFixed(2)}`);
 const parseEuro = (s) => {
   const t = String(s ?? "").trim().replace(/[€\s]/g, "").replace(",", ".");
   const n = t ? Number(t) : NaN;
@@ -144,6 +145,7 @@ export default function LiveControlPage() {
   }, [refresh]);
 
   const book = cur?.book || null;
+  const stock = (st?.mode || cur?.mode) === "stock";
   const yearShown = !!(book && st?.yearBookId === book.id);
   const storyShown = !!(book && st?.storyBookId === book.id);
   const comment = String(book?.comment || "").trim();
@@ -249,6 +251,84 @@ export default function LiveControlPage() {
   const lastKeep = st?.result?.kind === "keep" && Date.now() - st.result.at < 15 * 60_000 ? st.result : null;
 
   const later = () => run(async () => setSt(await api("/admin/live/later", { method: "POST", body: { bookId: book.id } })));
+  // Tryout-Modus: neue Bücher (Kiste) oder Bestand (Seitenbündel per Barcode)
+  const [code, setCode] = useState("");
+  const [loadMsg, setLoadMsg] = useState("");
+  const setMode = (mode) => run(async () => setSt(await api("/admin/live/mode", { method: "POST", body: { mode } })));
+  const loadStock = () =>
+    run(async () => {
+      setLoadMsg("");
+      try {
+        const r = await api("/admin/live/stock/load", { method: "POST", body: { barcode: code } });
+        setSt(r);
+        setCode("");
+        setLoadMsg(r?.loaded?.title ? `Geladen: ${r.loaded.title} (noch verdeckt)` : "");
+      } catch (e) {
+        setLoadMsg(e?.message || "Nicht gefunden");
+      }
+    });
+  // Cover-Check (Bestand): automatischer Zuschnitt, "✔ Passt" oder Ecken korrigieren.
+  // Vor dem Aufdecken still; nach dem Aufdecken sehen die Zuschauer Vorher -> Nachher.
+  const [crop, setCrop] = useState(null);
+  const [cropErr, setCropErr] = useState("");
+  const [cropEdit, setCropEdit] = useState(false);
+  const [cropBusy, setCropBusy] = useState(false);
+  const stockId = stock && book?.id ? book.id : null;
+  useEffect(() => {
+    setCrop(null);
+    setCropErr("");
+    setCropEdit(false);
+    if (!stockId) return;
+    let alive = true;
+    api(`/admin/covers/crop/${stockId}`)
+      .then((j) => alive && setCrop(j))
+      .catch((e) => alive && setCropErr(e.message));
+    return () => {
+      alive = false;
+    };
+  }, [stockId]);
+  const cropAccept = async (quad, rot) => {
+    setCropBusy(true);
+    try {
+      const j = await api(`/admin/covers/crop/${stockId}/accept`, { method: "POST", body: quad ? { quad, rot } : {} });
+      setCrop(j);
+      setCropEdit(false);
+    } catch (e) {
+      setCropErr(e.message);
+    } finally {
+      setCropBusy(false);
+    }
+  };
+  const cropAuto = async () => {
+    setCropBusy(true);
+    try {
+      setCrop(await api(`/admin/covers/crop/${stockId}/propose`, { method: "POST" }));
+    } catch (e) {
+      setCropErr(e.message);
+    } finally {
+      setCropBusy(false);
+    }
+  };
+  const cropStartEdit = async () => {
+    setCropEdit(true);
+    if (st?.stockRevealed) {
+      try {
+        setSt(await api("/admin/live/coverfix", { method: "POST", body: { bookId: stockId } }));
+      } catch {}
+    }
+  };
+  const cropCancel = async () => {
+    setCropEdit(false);
+    if (st?.coverFix?.bookId === stockId && st.coverFix.phase === "working") {
+      try {
+        setSt(await api("/admin/live/coverfix", { method: "POST", body: { stop: true } }));
+      } catch {}
+    }
+  };
+  const revealStock = (show) =>
+    run(async () => setSt(await api("/admin/live/stock/reveal", { method: "POST", body: { show } })));
+  const stay = () =>
+    run(async () => setSt(await api("/admin/live/result", { method: "POST", body: { bookId: book.id, kind: "stay" } })));
   const resetLater = () => run(async () => setSt(await api("/admin/live/later", { method: "POST", body: { reset: true } })));
 
   const setSince = (since) =>
@@ -270,11 +350,98 @@ export default function LiveControlPage() {
         </button>
       </div>
 
+      <div className="zr-lc__tabs zr-lc__mode">
+        <button type="button" className={!stock ? "is-on" : ""} onClick={() => setMode("new")} disabled={busy}>
+          Neue Bücher (Kiste)
+        </button>
+        <button type="button" className={stock ? "is-on" : ""} onClick={() => setMode("stock")} disabled={busy}>
+          Bestand (Barcode)
+        </button>
+      </div>
+
+      {stock ? (
+        <div className="zr-lc__stock">
+          <div className="zr-lc__row">
+            <label className="zr-lc__field">
+              Barcode vom Seitenbündel
+              <input
+                value={code}
+                placeholder="z. B. gk217"
+                autoCapitalize="none"
+                autoCorrect="off"
+                maxLength={32}
+                onChange={(e) => setCode(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && code.trim()) loadStock();
+                }}
+              />
+            </label>
+            <button type="button" className="zr-lc__btn zr-lc__btn--read" onClick={loadStock} disabled={busy || !code.trim()}>
+              Laden
+            </button>
+          </div>
+          {loadMsg ? <div className="zr-lc__hint">{loadMsg}</div> : null}
+          {book ? (
+            <div className="zr-lc__crop">
+              <div className="zr-lc__label">🖼 Cover-Check</div>
+              {cropErr ? <div className="zr-lc__err">{cropErr}</div> : null}
+              {!crop && !cropErr ? <div className="zr-lc__hint">Erkenne Cover … (1–2 s)</div> : null}
+              {crop && cropEdit ? (
+                <CoverCropEditor
+                  src={crop.raw}
+                  quad={crop.quad}
+                  rot={crop.rot}
+                  busy={cropBusy}
+                  onSave={(q, r) => cropAccept(q, r)}
+                  onCancel={cropCancel}
+                  onAuto={cropAuto}
+                />
+              ) : crop ? (
+                <div className="zr-lc__cropRow">
+                  <img
+                    src={crop.state === "accepted" ? crop.active : crop.proposal || crop.active}
+                    alt=""
+                    className="zr-lc__cropImg"
+                  />
+                  <div className="zr-lc__cropBtns">
+                    {crop.state === "accepted" ? (
+                      <div className="zr-lc__hint">✔ Cover geprüft</div>
+                    ) : (
+                      <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={() => cropAccept()} disabled={cropBusy}>
+                        ✔ Passt
+                      </button>
+                    )}
+                    <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={cropStartEdit} disabled={cropBusy}>
+                      ✎ Korrigieren
+                    </button>
+                    <div className="zr-lc__hint">
+                      {st?.stockRevealed ? "Korrektur läuft im Live als Vorher → Nachher." : "Vor dem Aufdecken: Zuschauer sehen nichts."}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {book ? (
+            st?.stockRevealed ? (
+              <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => revealStock(false)} disabled={busy}>
+                Cover wieder verdecken
+              </button>
+            ) : (
+              <button type="button" className="zr-lc__btn zr-lc__btn--fire" onClick={() => revealStock(true)} disabled={busy}>
+                🔓 Cover aufdecken
+              </button>
+            )
+          ) : null}
+          <div className="zr-lc__hint">Lesestapel (in_progress): {cur?.remaining ?? "–"} Bücher</div>
+        </div>
+      ) : (
       <div className="zr-lc__queue">
         Noch <b>{cur?.remaining ?? "–"}</b> vorbereitet in der Kiste
         {cur?.since ? <> · Uploads ab <b>{cur.since.split("-").reverse().join(".")}</b></> : null} ·{" "}
         <a href="/live/box" target="_blank" rel="noreferrer">Kiste ansehen ↗</a>
       </div>
+      )}
 
       {book ? (
         <>
@@ -284,6 +451,8 @@ export default function LiveControlPage() {
               <div className="zr-lc__pages">{book.pages ?? "?"} Seiten</div>
               <div className="zr-lc__title">{book.title || "Ohne Titel"}</div>
               <div className="zr-lc__author">{book.author || "—"}</div>
+              {book.titleEn ? <div className="zr-lc__meta">EN: {book.titleEn}</div> : null}
+              {stock && book.barcode ? <div className="zr-lc__meta">Barcode {book.barcode}</div> : null}
               <div className="zr-lc__meta">
                 {[
                   book.editionYear && `Gedruckt ${book.editionYear}`,
@@ -425,6 +594,11 @@ export default function LiveControlPage() {
           </div>
 
           <div className="zr-lc__decide">
+            {stock ? (
+              <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={stay} disabled={busy}>
+                ✔ Bleibt im Lesestapel
+              </button>
+            ) : (
             <div className="zr-lc__good">
               <b>✔ Behalten:</b> Cover ab, Seitenbündel messen ({book.pages ?? "?"} Seiten), Breite eintippen.
               <div className="zr-lc__row">
@@ -466,6 +640,7 @@ export default function LiveControlPage() {
                 </button>
               )}
             </div>
+            )}
 
             {confirmTrash ? (
               <div className="zr-lc__row">
@@ -481,14 +656,24 @@ export default function LiveControlPage() {
                 🗑 Schlecht → Müll
               </button>
             )}
-            <div className="zr-lc__hint">Müll = abandoned, kein Barcode. Daten und Foto bleiben erhalten.</div>
-            <button type="button" className="zr-lc__later" onClick={later} disabled={busy}>
-              Notausgang: später (ans Ende der Kiste, Status bleibt)
-            </button>
+            <div className="zr-lc__hint">
+              {stock
+                ? "Müll = abandoned, der Barcode wird frei. Daten und Foto bleiben erhalten."
+                : "Müll = abandoned, kein Barcode. Daten und Foto bleiben erhalten."}
+            </div>
+            {!stock ? (
+              <button type="button" className="zr-lc__later" onClick={later} disabled={busy}>
+                Notausgang: später (ans Ende der Kiste, Status bleibt)
+              </button>
+            ) : null}
           </div>
         </>
       ) : (
-        <div className="zr-lc__empty">Die Kiste ist leer – keine offenen Uploads im gewählten Zeitraum.</div>
+        <div className="zr-lc__empty">
+          {stock
+            ? "Kein Bündel geladen – Barcode oben eintippen. Im Live steht „Grab a bundle“."
+            : "Die Kiste ist leer – keine vorbereiteten Bücher."}
+        </div>
       )}
 
       <details className="zr-lc__settings">
@@ -567,6 +752,13 @@ const CSS = `
 .zr-lc__chips span { background: #232229; color: #fff; border-radius: 8px; padding: 4px 8px; font-weight: 700; font-size: 14px; }
 .zr-lc__chips span.is-target { background: #e9b949; color: #17161b; }
 .zr-lc__btn--roul { background: #d9412f; }
+.zr-lc__mode { margin-bottom: 12px; }
+.zr-lc__crop { border-top: 1px solid #c9d6f2; padding-top: 10px; display: grid; gap: 8px; }
+.zr-lc__cropRow { display: flex; gap: 10px; align-items: flex-start; }
+.zr-lc__cropImg { width: 42%; max-width: 180px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.2); background: #fff; }
+.zr-lc__cropBtns { flex: 1; display: grid; gap: 8px; }
+.zr-lc__cropBtns .zr-lc__btn { margin-top: 0; }
+.zr-lc__stock { padding: 12px; border: 2px solid #2f6fd9; border-radius: 12px; background: #f2f6ff; margin-bottom: 14px; display: grid; gap: 8px; }
 .zr-lc__btn--read { background: #2f6fd9; flex: 1 1 140px; }
 .zr-lc__btn--keep { background: #1f8a4c; margin-top: 10px; width: 100%; }
 .zr-lc__read { margin-top: 14px; padding: 12px; border: 2px solid #2f6fd9; border-radius: 12px; background: #f2f6ff; }

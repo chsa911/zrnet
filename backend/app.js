@@ -506,6 +506,12 @@ app.get(["/api", "/api/"], (req, res) => {
 });
 
 /* ---------- routes ---------- */
+// Englischer Titel automatisch (DeepL) nach Upload/Registrierung/Bearbeiten – im Hintergrund,
+// siehe services/titleTranslate.js. Muss vor den Buch-Routen stehen.
+app.use(
+  ["/api/books", "/api/admin/books", "/api/mobile", "/api/mobile-sync"],
+  require("./services/titleTranslate").afterWriteMiddleware
+);
 app.use("/api/admin", require("./routes/admin"));
 app.use("/api/enrich", require("./routes/enrich"));
 app.use("/api/public/sitemap.xml", require("./routes/sitemap"));

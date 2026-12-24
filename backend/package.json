@@ -22,6 +22,7 @@
     "check:persistence": "node scripts/checkPersistence.js"
   },
   "dependencies": {
+    "@techstark/opencv-js": "^5.0.0-release.1",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.6.1",

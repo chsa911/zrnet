@@ -122,14 +122,14 @@ export default function PriceRoulette({ kind = "price", segs, target, dur, jitte
           </g>
           <circle r="44" fill="#17161b" stroke="#e9b949" strokeWidth="4" />
           <text y="2" textAnchor="middle" dominantBaseline="middle" fill="#f46050" fontWeight="800" fontSize={kind === "year" ? 16 : 20}>
-            {kind === "year" ? "Jahr ?" : "€ ?"}
+            {kind === "year" ? "Year ?" : "€ ?"}
           </text>
         </svg>
       </div>
       <div className={`zr-roul__status${done ? " is-hit" : ""}`} aria-live="polite">
-        {done ? `${kind === "year" ? "Gedruckt" : "Gekostet"}: ${segs[target]}` : "Tippt jetzt im Chat!"}
+        {done ? `${kind === "year" ? "Printed" : "Paid"}: ${segs[target]}` : "Drop your guess in the chat!"}
       </div>
-      <div className="zr-roul__timer">{done ? "Wer hatte recht?" : left > 3 ? `Noch ${left} Sekunden raten` : "Gleich steht sie …"}</div>
+      <div className="zr-roul__timer">{done ? "Who got it right?" : left > 3 ? `${left} seconds left to guess` : "Almost there …"}</div>
     </div>
   );
 }

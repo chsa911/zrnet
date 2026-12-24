@@ -113,7 +113,7 @@ export default function LiveFireworks({ name, fireKey }) {
       <canvas ref={canvasRef} />
       <div className="zr-fw__msg">
         <span>🎉</span>
-        {name ? `${name} hat's gewusst!` : "Richtig geraten!"}
+        {name ? `${name} got it right!` : "Spot on!"}
       </div>
     </div>
   );
