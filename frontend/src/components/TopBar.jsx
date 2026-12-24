@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { LIVE_MENU } from "./liveMenu";
 import { ADMIN_HOTKEYS, useAdminHotkeys } from "./AdminHotkeys";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -41,10 +41,13 @@ export default function TopBar() {
   const [isAdmin, setIsAdmin] = useState(false);
   useAdminHotkeys(isAdmin);
 
+  // Admin-Status bei jedem Seitenwechsel neu prüfen (z. B. direkt nach dem Login
+  // oder Logout), damit Admin- und Live-Menü ohne Neuladen erscheinen.
+  const { pathname } = useLocation();
   useEffect(() => {
     let active = true;
 
-    fetch(`${API_BASE || "/api"}/admin/me`, { credentials: "include" })
+    fetch(`${API_BASE || "/api"}/admin/me`, { credentials: "include", cache: "no-store" })
       .then((res) => {
         if (active) setIsAdmin(res.ok);
       })
@@ -55,7 +58,7 @@ export default function TopBar() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [pathname]);
 
 
   // Button font rule:
