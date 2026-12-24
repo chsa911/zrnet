@@ -34,6 +34,7 @@ import { apiUrl } from "../api/apiRoot";
 import { registerExistingBook, updateBook } from "../api/books";
 import { previewBarcode } from "../api/barcodes";
 import CoverCropEditor from "../components/CoverCropEditor";
+import LiveNavRow from "../components/LiveNavRow";
 
 const POLL_MS = 5_000;
 const MAX_RUNTIME_MS = 4 * 60 * 60_000;
@@ -711,6 +712,7 @@ export default function LiveControlPage() {
       </details>
 
       {msg ? <div className="zr-lc__msg">{msg}</div> : null}
+      <LiveNavRow compact style={{ marginTop: 24, paddingTop: 12, borderTop: "1px solid #ddd" }} />
     </main>
   );
 }

@@ -12,6 +12,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiUrl } from "../api/apiRoot";
 import CoverCropEditor from "../components/CoverCropEditor";
+import LiveNavRow from "../components/LiveNavRow";
 
 async function api(path, { method = "GET", body } = {}) {
   const r = await fetch(apiUrl(path), {
@@ -106,6 +107,7 @@ export default function AdminCoverReviewPage() {
   return (
     <main className="zr-cr">
       <style>{CSS}</style>
+      <LiveNavRow />
       <h1>Cover-Werkstatt</h1>
       <p className="zr-cr__sum">
         {data ? (

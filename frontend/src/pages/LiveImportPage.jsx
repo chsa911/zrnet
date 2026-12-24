@@ -15,6 +15,7 @@
 import React, { useState } from "react";
 import { updateBook } from "../api/books";
 import { apiUrl } from "../api/apiRoot";
+import LiveNavRow from "../components/LiveNavRow";
 
 const FIELDS = [
   { key: "year_first_published", label: "Erstveröffentlichung", type: "year" },
@@ -150,6 +151,7 @@ export default function LiveImportPage() {
   return (
     <main className="zr-imp">
       <style>{CSS}</style>
+      <LiveNavRow />
       <header className="zr-imp__head">
         <h1>Recherche importieren</h1>
         <a href="/live/box">← Kiste</a>

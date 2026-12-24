@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
+import { LIVE_MENU } from "./liveMenu";
 import { ADMIN_HOTKEYS, useAdminHotkeys } from "./AdminHotkeys";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import "./topbar.css";
 import { useI18n } from "../context/I18nContext";
 import { API_BASE } from "../api/config";
@@ -32,6 +33,7 @@ function metaForLocale(locale) {
 
 export default function TopBar() {
   const moreRef = useRef(null);
+  const liveRef = useRef(null);
   const langRef = useRef(null);
   const { locale, setLocale, t } = useI18n();
 
@@ -69,6 +71,8 @@ export default function TopBar() {
     const onPointerDown = (e) => {
       const more = moreRef.current;
       if (more?.open && !more.contains(e.target)) more.open = false;
+      const live = liveRef.current;
+      if (live?.open && !live.contains(e.target)) live.open = false;
 
       const lang = langRef.current;
       if (lang?.open && !lang.contains(e.target)) lang.open = false;
@@ -78,6 +82,7 @@ export default function TopBar() {
       if (e.key !== "Escape") return;
       const more = moreRef.current;
       if (more?.open) more.open = false;
+      if (liveRef.current?.open) liveRef.current.open = false;
       const lang = langRef.current;
       if (lang?.open) lang.open = false;
     };
@@ -133,6 +138,41 @@ export default function TopBar() {
           >
             {t("nav_contact")}
           </a>
+
+          {isAdmin ? (
+            <details ref={liveRef} className="zr-more zr-livemenu">
+              <summary className="zr-nav__link">🎬 Live</summary>
+              <div
+                className="zr-more__menu"
+                role="menu"
+                onClick={(e) => {
+                  if (e.target.closest?.("a") && liveRef.current) liveRef.current.open = false;
+                }}
+              >
+                {LIVE_MENU.map((g, gi) => (
+                  <Fragment key={g.group}>
+                    {gi ? <hr /> : null}
+                    <span className="zr-livemenu__group">{g.group}</span>
+                    {g.items.map((it) =>
+                      it.soon ? (
+                        <span key={it.label} className="zr-livemenu__soon">
+                          {it.icon} {it.label} <small>bald</small>
+                        </span>
+                      ) : it.external ? (
+                        <a key={it.to} href={it.to} target="_blank" rel="noreferrer">
+                          {it.icon} {it.label} ↗
+                        </a>
+                      ) : (
+                        <Link key={it.to} to={it.to} title={it.hint || undefined}>
+                          {it.icon} {it.label}
+                        </Link>
+                      )
+                    )}
+                  </Fragment>
+                ))}
+              </div>
+            </details>
+          ) : null}
 
           <details ref={moreRef} className="zr-more">
             <summary className="zr-nav__link">{t("nav_more")}</summary>
