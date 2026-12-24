@@ -61,6 +61,40 @@ const ROULETTE_TYPES = {
   "Rarität": [1, 2, 3, 5, 8, 10, 15, 20],
 };
 const euro = (n) => (Number.isInteger(n) ? `€${n}` : `€${n.toFixed(2)}`);
+const dm = (n) => `DM ${n.toFixed(2)}`;
+const DM_PER_EURO = 1.95583;
+// Neupreis-Scheiben (Ladenpreise) – nach Höhe des echten Preises gewählt
+const NEW_WHEELS = {
+  EUR: [
+    [4.99, 6.99, 7.99, 8.99, 9.99, 10.99, 12, 14.99],
+    [9.99, 12, 14.99, 16.99, 19.99, 22, 24.99, 29.99],
+    [16.99, 19.99, 22, 24.99, 28, 32, 38, 45],
+  ],
+  DM: [
+    [5.8, 7.8, 9.8, 12.8, 14.8, 16.8, 19.8, 24.8],
+    [14.8, 19.8, 24.8, 29.8, 34, 39.8, 44, 49.8],
+    [29.8, 39.8, 44, 48, 58, 68, 78, 98],
+  ],
+};
+const USED_WHEEL = [0.5, 1, 2, 3, 4, 5, 7, 10, 15];
+const MIN_OFFERS = 3;
+function newWheelFor(price, currency) {
+  const sets = NEW_WHEELS[currency === "DM" ? "DM" : "EUR"];
+  if (price == null) return sets[0];
+  return sets.find((w) => price <= w[w.length - 1]) || sets[sets.length - 1];
+}
+function buildValueWheel(vals0, price, fmt) {
+  const vals = vals0.slice();
+  if (price != null && !vals.includes(price)) {
+    let best = 0;
+    vals.forEach((v, i) => {
+      if (Math.abs(v - price) < Math.abs(vals[best] - price)) best = i;
+    });
+    vals[best] = price;
+  }
+  const sorted = [...new Set(vals)].sort((a, b) => a - b);
+  return { segs: sorted.map(fmt), target: price == null ? -1 : sorted.indexOf(price) };
+}
 const parseEuro = (s) => {
   const t = String(s ?? "").trim().replace(/[€\s]/g, "").replace(",", ".");
   const n = t ? Number(t) : NaN;
@@ -111,7 +145,7 @@ export default function LiveControlPage() {
   const [rPrice, setRPrice] = useState("");
   const [rType, setRType] = useState("Taschenbuch");
   const [rDur, setRDur] = useState(15);
-  const [rKind, setRKind] = useState("price"); // price | year
+  const [rKind, setRKind] = useState("price"); // price (Paid) | new | used | year
   const [rYear, setRYear] = useState("");
   const [winner, setWinner] = useState("");
   const [readMin, setReadMin] = useState(5);
@@ -162,18 +196,52 @@ export default function LiveControlPage() {
     setRType(typeForPrice(p));
     // Jahres-Roulette rät das Jahr dieses Exemplars ("Ausgabe von"), sonst Ersterscheinung
     setRYear(String(book?.editionYear || book?.year || ""));
+    // Kaufpreis unbekannt -> "Paid" entfällt, das nächste Spiel mit echtem Wert vorwählen
+    if (book) {
+      setRKind(
+        p != null || !book.purchasePriceUnknown
+          ? "price"
+          : book.newPrice != null
+          ? "new"
+          : book.usedPrice != null && (book.usedCount || 0) >= MIN_OFFERS
+          ? "used"
+          : "year"
+      );
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book?.id]);
 
   const rPriceN = parseEuro(rPrice);
-  const wheel = rKind === "year" ? buildYearWheel(rYear) : buildWheel(rType, rPriceN);
+  const newCur = book?.newPriceCurrency === "DM" ? "DM" : "EUR";
+  const newP = book?.newPrice ?? null;
+  const usedOk = book?.usedPrice != null && (book?.usedCount || 0) >= MIN_OFFERS;
+  const usedP = usedOk ? book.usedPrice : null;
+  const wheel =
+    rKind === "year"
+      ? buildYearWheel(rYear)
+      : rKind === "new"
+      ? buildValueWheel(newWheelFor(newP, newCur), newP, newCur === "DM" ? dm : euro)
+      : rKind === "used"
+      ? buildValueWheel(USED_WHEEL, usedP, euro)
+      : buildWheel(rType, rPriceN);
+  // Dreier-Vergleich für die Live-Ansicht nach dem Stopp (nur bekannte Werte)
+  const paidKnown = rPriceN != null && !(book?.purchasePriceUnknown && !String(rPrice).trim());
+  const newEuro = newP == null ? null : newCur === "DM" ? Math.round((newP / DM_PER_EURO) * 100) / 100 : newP;
+  const compare = {
+    new: newP == null ? null : newCur === "DM" ? dm(newP) : euro(newP),
+    newEuro: newP != null && newCur === "DM" ? `≈ ${euro(newEuro)}` : null,
+    used: usedP == null ? null : `~${euro(usedP)}`,
+    usedCount: usedOk ? book.usedCount : null,
+    paid: paidKnown ? euro(rPriceN) : null,
+    saved: paidKnown && newEuro ? Math.max(0, Math.round((1 - rPriceN / newEuro) * 100)) : null,
+  };
   const rouletteOn = !!(book && st?.roulette && st.roulette.bookId === book.id);
   const spinRoulette = () =>
     run(async () =>
       setSt(
         await api("/admin/live/roulette", {
           method: "POST",
-          body: { bookId: book.id, kind: rKind, segs: wheel.segs, target: wheel.target, dur: rDur },
+          body: { bookId: book.id, kind: rKind, segs: wheel.segs, target: wheel.target, dur: rDur, compare },
         })
       )
     );
@@ -493,7 +561,9 @@ export default function LiveControlPage() {
             <div className="zr-lc__roulHead">🎰 Roulette</div>
             <div className="zr-lc__tabs" role="tablist">
               {[
-                ["price", "Preis"],
+                ["price", "Kaufpreis"],
+                ["new", "Neupreis"],
+                ["used", "Online"],
                 ["year", "Jahr"],
               ].map(([k, label]) => (
                 <button
@@ -509,7 +579,19 @@ export default function LiveControlPage() {
               ))}
             </div>
             <div className="zr-lc__row">
-              {rKind === "year" ? (
+              {rKind === "new" || rKind === "used" ? (
+                <div className="zr-lc__field">
+                  {rKind === "new"
+                    ? newP != null
+                      ? `Neupreis ${newCur === "DM" ? dm(newP) : euro(newP)}${book.newPriceSource === "dnb" ? " (DNB)" : book.newPriceSource === "research" ? " (recherchiert)" : ""}`
+                      : "Kein Neupreis erfasst"
+                    : usedOk
+                    ? `Online gebraucht ~${euro(usedP)} (${book.usedCount} Angebote eBay.de)`
+                    : book?.usedCount != null
+                    ? `Zu wenige Online-Angebote (${book.usedCount})`
+                    : "Noch kein Online-Preis abgefragt"}
+                </div>
+              ) : rKind === "year" ? (
                 <label className="zr-lc__field">
                   Ausgabe von (gedruckt)
                   <input value={rYear} inputMode="numeric" maxLength={4} placeholder="1981" onChange={(e) => setRYear(e.target.value.replace(/\D/g, ""))} />
@@ -543,7 +625,19 @@ export default function LiveControlPage() {
               ))}
             </div>
             {rKind === "price" && book.purchasePrice == null && rPriceN == null ? (
-              <div className="zr-lc__hint">Kein Preis erfasst – hier eingeben oder in der Kiste speichern.</div>
+              <div className="zr-lc__hint">
+                {book.purchasePriceUnknown
+                  ? "Kaufpreis unbekannt – dieses Spiel lieber auslassen (Neupreis, Online oder Jahr nehmen)."
+                  : "Kein Preis erfasst – hier eingeben oder in der Kiste speichern."}
+              </div>
+            ) : null}
+            {rKind !== "year" && (compare.new || compare.used || compare.paid) ? (
+              <div className="zr-lc__hint">
+                Nach dem Stopp eingeblendet:{" "}
+                {[compare.new && `New ${compare.new}`, compare.used && `Online used ${compare.used}`, compare.paid && `Paid ${compare.paid}`]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </div>
             ) : null}
             {rKind === "year" && wheel.target < 0 ? (
               <div className="zr-lc__hint">Kein Jahr erfasst – hier eingeben oder über „Bearbeiten“ ergänzen.</div>

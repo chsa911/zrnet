@@ -5,7 +5,8 @@
 // neues `spinKey` (Zeitstempel vom Server) und startet die Animation neu.
 //
 // Props:
-//   kind     "price" (Standard) oder "year"
+//   kind     "price" (Flohmarkt, Standard), "new" (Neupreis), "used" (online gebraucht) oder "year"
+//   compare  optional { new, newEuro, used, usedCount, paid, saved } – Dreier-Vergleich nach dem Stopp
 //   segs     ["0,10 €", "0,50 €", ...] bzw. ["1962", "1975", ...]  4–16 Felder
 //   target   Index des echten Preises in segs
 //   dur      Drehdauer = Ratezeit in Sekunden
@@ -36,7 +37,10 @@ function makeTicker() {
   };
 }
 
-export default function PriceRoulette({ kind = "price", segs, target, dur, jitter = 0, spinKey, skip = false }) {
+const LABEL = { price: "Paid", new: "New", used: "Online used", year: "Printed" };
+const HUB = { price: "€ ?", new: "New ?", used: "Used ?", year: "Year ?" };
+
+export default function PriceRoulette({ kind = "price", segs, target, dur, jitter = 0, spinKey, skip = false, compare = null }) {
   const n = segs.length;
   const step = 360 / n;
   const finalRot = (turns) => 360 * turns - target * step + jitter * step * 0.6;
@@ -121,14 +125,39 @@ export default function PriceRoulette({ kind = "price", segs, target, dur, jitte
             })}
           </g>
           <circle r="44" fill="#17161b" stroke="#e9b949" strokeWidth="4" />
-          <text y="2" textAnchor="middle" dominantBaseline="middle" fill="#f46050" fontWeight="800" fontSize={kind === "year" ? 16 : 20}>
-            {kind === "year" ? "Year ?" : "€ ?"}
+          <text y="2" textAnchor="middle" dominantBaseline="middle" fill="#f46050" fontWeight="800" fontSize={kind === "price" ? 20 : 15}>
+            {HUB[kind] || HUB.price}
           </text>
         </svg>
       </div>
       <div className={`zr-roul__status${done ? " is-hit" : ""}`} aria-live="polite">
-        {done ? `${kind === "year" ? "Printed" : "Paid"}: ${segs[target]}` : "Drop your guess in the chat!"}
+        {done ? `${LABEL[kind] || LABEL.price}: ${segs[target]}` : "Drop your guess in the chat!"}
       </div>
+      {done && kind !== "year" && compare && [compare.new, compare.used, compare.paid].filter(Boolean).length >= 2 ? (
+        <div className="zr-roul__cmp">
+          {compare.new ? (
+            <div className={kind === "new" ? "is-on" : undefined}>
+              <span>New</span>
+              <b>{compare.new}</b>
+              {compare.newEuro ? <small>{compare.newEuro}</small> : null}
+            </div>
+          ) : null}
+          {compare.used ? (
+            <div className={kind === "used" ? "is-on" : undefined}>
+              <span>Online used</span>
+              <b>{compare.used}</b>
+              {compare.usedCount ? <small>{compare.usedCount} offers</small> : null}
+            </div>
+          ) : null}
+          {compare.paid ? (
+            <div className={kind === "price" ? "is-on" : undefined}>
+              <span>Flea market</span>
+              <b>{compare.paid}</b>
+              {compare.saved != null && compare.saved > 0 ? <small>{compare.saved}% off new</small> : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="zr-roul__timer">{done ? "Who got it right?" : left > 3 ? `${left} seconds left to guess` : "Almost there …"}</div>
     </div>
   );
@@ -147,5 +176,12 @@ const CSS = `
 .zr-roul__status.is-hit { color: #fff; background: #f46050; padding: 1vmin 3vmin; border-radius: 2vmin; animation: zrRoulPop .6s cubic-bezier(.2,1.6,.4,1); }
 @keyframes zrRoulPop { from { transform: scale(.6); opacity: 0; } }
 .zr-roul__timer { color: #c8c4bc; font-size: 3vmin; }
-@media (prefers-reduced-motion: reduce) { .zr-roul__ptr, .zr-roul__status { animation: none !important; } }
+.zr-roul__cmp { display: flex; gap: 2vmin; font-family: 'Sofia Sans Condensed', system-ui, sans-serif; animation: zrRoulPop .6s .3s both cubic-bezier(.2,1.6,.4,1); }
+.zr-roul__cmp > div { display: flex; flex-direction: column; align-items: center; min-width: 18vmin; padding: 1.2vmin 2vmin;
+  border-radius: 1.6vmin; background: rgba(255,255,255,.08); color: #f5f2eb; border: .3vmin solid transparent; }
+.zr-roul__cmp > div.is-on { border-color: #e9b949; background: rgba(233,185,73,.16); }
+.zr-roul__cmp span { font-size: 2.4vmin; text-transform: uppercase; letter-spacing: .08em; color: #c8c4bc; }
+.zr-roul__cmp b { font: 900 5vmin/1.1 'Sofia Sans Condensed', system-ui, sans-serif; }
+.zr-roul__cmp small { font-size: 2.2vmin; color: #e9b949; }
+@media (prefers-reduced-motion: reduce) { .zr-roul__ptr, .zr-roul__status, .zr-roul__cmp { animation: none !important; } }
 `;

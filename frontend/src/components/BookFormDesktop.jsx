@@ -298,6 +298,10 @@ const emptyForm = {
   year_first_published: "",
   edition_year: "",
   purchase_price: "",
+  purchase_price_unknown: false,
+  new_price: "",
+  new_price_currency: "EUR",
+  new_price_source: "",
   action_continent: "",
   action_country: "",
   action_state: "",
@@ -485,7 +489,11 @@ function liveReadiness(v) {
     { key: "author", label: "Autor", ok: !!(str(v.author_id) || str(v.author_lastname) || str(v.name_display)) },
     { key: "publisher", label: "Verlag", ok: !!(str(v.publisher_id) || str(v.publisher_name_display)) },
     { key: "pages", label: "Seiten", ok: /^\d+$/.test(pages) },
-    { key: "price", label: "Preis", ok: !!str(v.purchase_price) && Number.isFinite(price) && price >= 0 },
+    {
+      key: "price",
+      label: v.purchase_price_unknown ? "Preis (unbekannt – „Paid“ entfällt)" : "Preis",
+      ok: !!v.purchase_price_unknown || (!!str(v.purchase_price) && Number.isFinite(price) && price >= 0),
+    },
     { key: "edition", label: "Ausgabe von", ok: year(v.edition_year) },
     { key: "first", label: "Ersterscheinungsjahr (wenn möglich)", ok: year(v.year_first_published), soft: true },
   ];
@@ -560,6 +568,10 @@ export default function BookFormDesktop({
       year_first_published: toStr(pick(b, ["year_first_published", "first_publish_year"])),
       edition_year: toStr(pick(b, ["edition_year"])),
       purchase_price: b?.purchase_price != null ? String(b.purchase_price).replace(".", ",") : "",
+      purchase_price_unknown: !!b?.purchase_price_unknown,
+      new_price: b?.new_price != null ? String(b.new_price).replace(".", ",") : "",
+      new_price_currency: toStr(pick(b, ["new_price_currency"])) || "EUR",
+      new_price_source: toStr(pick(b, ["new_price_source"])),
       action_continent: toStr(pick(b, ["action_continent"])),
       action_country: toStr(pick(b, ["action_country"])),
       action_state: toStr(pick(b, ["action_state"])),
@@ -1209,6 +1221,13 @@ export default function BookFormDesktop({
         title_keyword_position: prev.title_keyword_position || kw.pos || "",
         pages: prev.pages || toStr(s.pages),
         edition_year: prev.edition_year || toStr(s.edition_year),
+        ...(!prev.new_price && s.new_price != null
+          ? {
+              new_price: String(s.new_price).replace(".", ","),
+              new_price_currency: s.new_price_currency || "EUR",
+              new_price_source: s.new_price_source || "dnb",
+            }
+          : {}),
         purchase_url: prev.purchase_url || s.purchase_url || s.purchaseUrl || s.url || "",
         original_language: ((found) =>
           !isEdit && !origLangTouchedRef.current
@@ -1278,6 +1297,30 @@ if (!isEdit && (pages == null || pages < 0)) {
         if (!isEdit || raw !== prevRaw) payload.purchase_price = Math.round(n * 100) / 100;
       } else if (isEdit && prevRaw) {
         payload.purchase_price = null;
+      }
+      if (!!v.purchase_price_unknown !== !!initial.purchase_price_unknown || (!isEdit && v.purchase_price_unknown)) {
+        payload.purchase_price_unknown = !!v.purchase_price_unknown;
+      }
+    }
+
+    // Neupreis (Ladenpreis) – vom Buch, aus dem DNB-Katalog oder recherchiert
+    {
+      const raw = String(v.new_price ?? "").trim();
+      const prevRaw = String(initial.new_price ?? "").trim();
+      const changed =
+        raw !== prevRaw ||
+        (v.new_price_currency || "EUR") !== (initial.new_price_currency || "EUR") ||
+        String(v.new_price_source || "") !== String(initial.new_price_source || "");
+      if (raw) {
+        const n = Number(raw.replace(/\s|€/g, "").replace(",", "."));
+        if (!Number.isFinite(n) || n < 0 || n > 99999) throw new Error("Neupreis: z. B. 9,99");
+        if (!isEdit || changed) {
+          payload.new_price = Math.round(n * 100) / 100;
+          payload.new_price_currency = v.new_price_currency || "EUR";
+          payload.new_price_source = v.new_price_source || "book";
+        }
+      } else if (isEdit && prevRaw) {
+        payload.new_price = null;
       }
     }
 
@@ -2332,8 +2375,71 @@ select.bfd-enr-field {
               disabled={busy}
               aria-label="Kaufpreis in Euro"
               title="Was das Buch auf dem Flohmarkt gekostet hat – für das Preis-Roulette im Live"
-              onChange={(e) => setField("purchase_price", String(e.target.value || "").replace(/[^\d,.]/g, "").slice(0, 8))}
+              onChange={(e) => {
+                const val = String(e.target.value || "").replace(/[^\d,.]/g, "").slice(0, 8);
+                setField("purchase_price", val);
+                if (val && v.purchase_price_unknown) setField("purchase_price_unknown", false);
+              }}
             />
+            <span className="bfd-enr-label" style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 2 }}>
+              <input
+                type="checkbox"
+                checked={!!v.purchase_price_unknown}
+                disabled={busy}
+                title="Kaufpreis nicht mehr bekannt – Buch ist trotzdem live-fähig, im Live entfällt nur „Paid“"
+                onChange={(e) => {
+                  setField("purchase_price_unknown", e.target.checked);
+                  if (e.target.checked) setField("purchase_price", "");
+                }}
+              />
+              unbekannt
+            </span>
+          </label>
+          <label className="bfd-enr-cell" style={{ flex: "1 1 7ch" }}>
+            <span className="bfd-enr-label">Neupreis</span>
+            <span style={{ display: "flex", gap: 3 }}>
+              <input
+                className="bfd-input bfd-enr-field"
+                style={{ minWidth: 0 }}
+                value={v.new_price}
+                placeholder="9,99"
+                inputMode="decimal"
+                maxLength={8}
+                disabled={busy}
+                aria-label="Neupreis"
+                title="Ladenpreis laut Buchrücken (z. B. „€ 9,99 (D)“ oder „DM 14,80“) – für „What did it cost new?“ im Live"
+                onChange={(e) => {
+                  const val = String(e.target.value || "").replace(/[^\d,.]/g, "").slice(0, 8);
+                  setField("new_price", val);
+                  if (val && !v.new_price_source) setField("new_price_source", "book");
+                }}
+              />
+              <select
+                className="bfd-input bfd-enr-field"
+                style={{ width: "5.2ch", flex: "0 0 auto" }}
+                value={v.new_price_currency || "EUR"}
+                disabled={busy}
+                aria-label="Währung des Neupreises"
+                onChange={(e) => setField("new_price_currency", e.target.value)}
+              >
+                <option value="EUR">€</option>
+                <option value="DM">DM</option>
+              </select>
+            </span>
+            {v.new_price ? (
+              <select
+                className="bfd-enr-label"
+                style={{ marginTop: 2, border: "none", background: "transparent", padding: 0 }}
+                value={v.new_price_source || "book"}
+                disabled={busy}
+                aria-label="Quelle des Neupreises"
+                onChange={(e) => setField("new_price_source", e.target.value)}
+              >
+                <option value="book">vom Buch</option>
+                <option value="dnb">DNB-Katalog</option>
+                <option value="research">recherchiert</option>
+              </select>
+            ) : null}
           </label>
           <label className="bfd-enr-cell" style={{ flex: "1 1 5ch" }}>
             <span className="bfd-enr-label">Originalsprache</span>

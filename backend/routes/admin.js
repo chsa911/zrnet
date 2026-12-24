@@ -1056,8 +1056,22 @@
           return res.status(400).json({ error: "invalid_target" });
         }
         const at = Date.now();
-        const kind = req.body?.kind === "year" ? "year" : "price";
-        liveState.roulette = { bookId, kind, segs, target, dur, jitter: Math.random() - 0.5, at };
+        // price = Flohmarkt-Kaufpreis ("Paid"), new = Neupreis, used = Online gebraucht (eBay), year = gedruckt
+        const kind = ["price", "new", "used", "year"].includes(req.body?.kind) ? req.body.kind : "price";
+        // Vergleich nach dem Stopp: fertige Anzeigetexte von der Steuerseite (nur was bekannt ist)
+        const cmp = req.body?.compare && typeof req.body.compare === "object" ? req.body.compare : null;
+        const clip = (x, n = 28) => (x == null || String(x).trim() === "" ? null : String(x).trim().slice(0, n));
+        const compare = cmp
+          ? {
+              new: clip(cmp.new),
+              newEuro: clip(cmp.newEuro),
+              used: clip(cmp.used),
+              usedCount: Number.isInteger(Number(cmp.usedCount)) ? Math.max(0, Math.min(999, Number(cmp.usedCount))) : null,
+              paid: clip(cmp.paid),
+              saved: Number.isFinite(Number(cmp.saved)) ? Math.max(0, Math.min(100, Math.round(Number(cmp.saved)))) : null,
+            }
+          : null;
+        liveState.roulette = { bookId, kind, segs, target, dur, jitter: Math.random() - 0.5, at, compare };
         liveState.at = at;
         return res.json(publicState());
       });
@@ -1475,6 +1489,12 @@
               to_jsonb(b)->>'year_first_published' AS year,
               to_jsonb(b)->>'edition_year' AS edition_year,
               to_jsonb(b)->>'purchase_price' AS purchase_price,
+              to_jsonb(b)->>'purchase_price_unknown' AS purchase_price_unknown,
+              to_jsonb(b)->>'new_price' AS new_price,
+              to_jsonb(b)->>'new_price_currency' AS new_price_currency,
+              to_jsonb(b)->>'new_price_source' AS new_price_source,
+              to_jsonb(b)->>'used_price_median' AS used_price_median,
+              to_jsonb(b)->>'used_price_count' AS used_price_count,
               b.comment,
               ${UP} AS uploaded_at
             FROM public.books b
@@ -1520,7 +1540,16 @@
                   barcode: stock ? r.barcode || null : null,
                   // Kommentar und Kaufpreis nur für die Steuerseite, nie für die Live-Ansicht
                   ...(req.query.control === "1"
-                    ? { comment: r.comment || "", purchasePrice: r.purchase_price != null ? Number(r.purchase_price) : null }
+                    ? {
+                        comment: r.comment || "",
+                        purchasePrice: r.purchase_price != null ? Number(r.purchase_price) : null,
+                        purchasePriceUnknown: r.purchase_price_unknown === "true",
+                        newPrice: r.new_price != null ? Number(r.new_price) : null,
+                        newPriceCurrency: r.new_price_currency || null,
+                        newPriceSource: r.new_price_source || null,
+                        usedPrice: r.used_price_median != null ? Number(r.used_price_median) : null,
+                        usedCount: r.used_price_count != null ? Number(r.used_price_count) : null,
+                      }
                     : {}),
                   uploadedAt: r.uploaded_at,
                   cover: liveCover(r.id, v),

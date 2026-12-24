@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const {
   fromDNB,
+  priceFromDNB,
   cleanPublisher,
   resolvePublisher,
   guessPublisherByPrefix,
@@ -391,7 +392,7 @@ router.get("/lookup", async (req, res, next) => {
     const pool = getPool(req);
 
     const warnings = [];
-    const [dnb, g, ol, purchase, meta] = await Promise.all([
+    const [dnb, g, ol, purchase, meta, dnbPrice] = await Promise.all([
       // Deutsche Nationalbibliothek: kennt deutsche Ausgaben am vollständigsten
       fromDNB(n).catch((e) => {
         console.error("[enrich] DNB request failed:", e?.message || e);
@@ -414,6 +415,11 @@ router.get("/lookup", async (req, res, next) => {
       metaFromDb(pool, n).catch((e) => {
         console.error("[enrich] own DB lookup failed", e);
         warnings.push(`Eigene Datenbank konnte nicht abgefragt werden (${e.message}) – Vorschläge nur aus externen Quellen.`);
+        return null;
+      }),
+      // Neupreis (Ladenpreis) aus dem DNB-Katalog – fehlt der, ist das kein Fehler
+      priceFromDNB(n).catch((e) => {
+        console.error("[enrich] DNB price request failed:", e?.message || e);
         return null;
       }),
     ]);
@@ -497,6 +503,9 @@ router.get("/lookup", async (req, res, next) => {
 
       pages,
       edition_year: editionYearFound,
+      new_price: dnbPrice?.amount ?? null,
+      new_price_currency: dnbPrice?.currency ?? null,
+      new_price_source: dnbPrice ? "dnb" : null,
       purchase_url: meta?.purchase_url || purchase?.best?.url || null,
       original_language: lang,
       title_keyword: title,

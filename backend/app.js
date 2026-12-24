@@ -510,7 +510,9 @@ app.get(["/api", "/api/"], (req, res) => {
 // siehe services/titleTranslate.js. Muss vor den Buch-Routen stehen.
 app.use(
   ["/api/books", "/api/admin/books", "/api/mobile", "/api/mobile-sync"],
-  require("./services/titleTranslate").afterWriteMiddleware
+  require("./services/titleTranslate").afterWriteMiddleware,
+  // Online-Gebrauchtpreis (eBay.de) im Hintergrund – ohne EBAY_CLIENT_ID passiert nichts
+  require("./services/usedPrice").afterWriteMiddleware
 );
 app.use("/api/admin", require("./routes/admin"));
 app.use("/api/enrich", require("./routes/enrich"));

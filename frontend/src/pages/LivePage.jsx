@@ -295,7 +295,15 @@ export default function LivePage() {
       ) : roul && !reading ? (
         // Roulette: das Buch liegt unter der Kamera, hier nur die Scheibe
         <section key={book.id} className="zr-live__stage">
-          <div className="zr-live__ask">{roul.kind === "year" ? "When was this copy printed?" : "What did it cost at the flea market?"}</div>
+          <div className="zr-live__ask">
+            {roul.kind === "year"
+              ? "When was this copy printed?"
+              : roul.kind === "new"
+              ? "What did it cost new in the store?"
+              : roul.kind === "used"
+              ? "What do people ask for it online, used?"
+              : "What did it cost at the flea market?"}
+          </div>
           <div className="zr-live__wheel">
             <PriceRoulette
               key={roul.at}
@@ -306,6 +314,7 @@ export default function LivePage() {
               jitter={roul.jitter}
               spinKey={roul.at}
               skip={roulSkip}
+              compare={roul.compare || null}
             />
           </div>
           {roul.kind === "year" && yearShown && book.year && String(book.year) !== String(printed) ? (
