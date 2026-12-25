@@ -1143,6 +1143,7 @@
             SELECT b.id::text AS id, b.reading_status::text AS status,
               COALESCE(NULLIF(b.title_display, ''), NULLIF(b.title_keyword, '')) AS title,
               (SELECT a.name_display FROM public.authors a WHERE a.id = b.author_id) AS author,
+              (SELECT tt.title FROM public.book_title_translations tt WHERE tt.book_id = b.id AND tt.locale = 'en') AS title_en,
               (b.raw->'capture'->>'coverUploadedAt') AS uploaded_at,
               (SELECT ba.barcode FROM public.barcode_assignments ba
                 WHERE ba.book_id = b.id AND ba.freed_at IS NULL
@@ -1162,6 +1163,7 @@
             kind,
             bookId,
             title: r.title || null,
+            titleEn: r.title_en || null,
             author: r.author || null,
             cover: liveCover(r.id, v),
             barcode: kind === "keep" ? r.barcode || null : null,

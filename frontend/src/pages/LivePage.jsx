@@ -469,7 +469,7 @@ export default function LivePage() {
               {result.kind === "keep" ? "Keep ✔" : result.kind === "stay" ? "Stays ✔" : "Trash ✗"}
             </div>
             {result.kind === "stay" ? <div className="zr-live__resTitle">Back on the reading pile</div> : null}
-            <div className="zr-live__resTitle">{result.title || ""}</div>
+            <div className="zr-live__resTitle">{result.titleEn || result.title || ""}</div>
             {result.kind === "keep" && result.barcode ? (
               <div className="zr-live__resCode">
                 <small>Barcode</small>
