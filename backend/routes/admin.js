@@ -1073,7 +1073,7 @@
           ? req.body.segs.map((x) => String(x ?? "").trim().slice(0, 12)).filter(Boolean)
           : [];
         const target = Number(req.body?.target);
-        const dur = Math.min(45, Math.max(5, Number(req.body?.dur) || 15));
+        const dur = Math.min(60, Math.max(5, Number(req.body?.dur) || 15));
         if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
         if (segs.length < 4 || segs.length > 16) return res.status(400).json({ error: "segs_4_to_16" });
         if (!Number.isInteger(target) || target < 0 || target >= segs.length) {

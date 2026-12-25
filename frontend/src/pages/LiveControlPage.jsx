@@ -31,7 +31,7 @@
 //        PATCH /api/books/:id                     { reading_status: "abandoned" } (wie der Abandoned-Knopf)
 import React, { useCallback, useEffect, useState } from "react";
 import { apiUrl } from "../api/apiRoot";
-import { registerExistingBook, updateBook } from "../api/books";
+import { getBook, registerExistingBook, updateBook } from "../api/books";
 import { previewBarcode } from "../api/barcodes";
 import CoverCropEditor from "../components/CoverCropEditor";
 import LiveNavRow from "../components/LiveNavRow";
@@ -440,6 +440,154 @@ export default function LiveControlPage() {
               ) : null}
             </div>
   );
+  // Behalten: Cover ab -> Breite -> Barcode (Kiste und Photo Studio)
+  const keepBlock = book ? (
+            <div className="zr-lc__good">
+              <b>✔ Behalten:</b> Cover ab, Seitenbündel messen ({book.pages ?? "?"} Seiten), Breite eintippen.
+              <div className="zr-lc__row">
+                <label className="zr-lc__field">
+                  Breite cm
+                  <input
+                    value={width}
+                    inputMode="decimal"
+                    placeholder="z. B. 2,4"
+                    maxLength={5}
+                    onChange={(e) => setWidth(String(e.target.value || "").replace(/[^\d,.]/g, ""))}
+                  />
+                </label>
+                <div className="zr-lc__prev">
+                  {widthN == null ? "" : !preview ? "Prüfe …" : preview.err ? <span className="zr-lc__err">{preview.err}</span> : (
+                    <>
+                      Barcode wird <b>{preview.candidate}</b>
+                    </>
+                  )}
+                </div>
+              </div>
+              {confirmKeep ? (
+                <div className="zr-lc__row">
+                  <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={keep} disabled={busy || !preview?.candidate}>
+                    Ja, Barcode vergeben
+                  </button>
+                  <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setConfirmKeep(false)} disabled={busy}>
+                    Abbrechen
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="zr-lc__btn zr-lc__btn--keep"
+                  onClick={() => setConfirmKeep(true)}
+                  disabled={busy || !preview?.candidate}
+                >
+                  ✔ Behalten → Barcode
+                </button>
+              )}
+            </div>
+  ) : null;
+
+  // Photo Studio, ein Buch von vorn bis hinten: Daten prüfen, Preise/Jahr verdeckt eingeben
+  // und sofort raten lassen, am Ende Cover ab -> Breite -> Barcode.
+  const studioId = studio && book?.id ? book.id : null;
+  const [sd, setSd] = useState(null); // Formular: Daten + verdeckte Werte
+  const [sdMsg, setSdMsg] = useState("");
+  const [sDur, setSDur] = useState(60);
+  useEffect(() => {
+    setSd(null);
+    setSdMsg("");
+    if (!studioId) return;
+    let alive = true;
+    getBook(studioId)
+      .then((b) => {
+        if (!alive) return;
+        const money = (n) => (n == null ? "" : String(n).replace(".", ","));
+        setSd({
+          title_display: b.title_display || "",
+          author_firstname: b.author_firstname || "",
+          author_lastname: b.author_lastname || "",
+          publisher_name_display: b.publisher_name_display || "",
+          pages: b.pages != null ? String(b.pages) : "",
+          purchase_price: money(b.purchase_price),
+          purchase_price_unknown: !!b.purchase_price_unknown,
+          new_price: money(b.new_price),
+          new_price_currency: b.new_price_currency || "EUR",
+          edition_year: b.edition_year ? String(b.edition_year) : b.year_first_published ? String(b.year_first_published) : "",
+          year_first_published: b.year_first_published ? String(b.year_first_published) : "",
+        });
+      })
+      .catch((e) => alive && setSdMsg(e?.message || "Buch nicht geladen"));
+    return () => {
+      alive = false;
+    };
+  }, [studioId]);
+  const sdSet = (k, v) => setSd((x) => ({ ...x, [k]: v }));
+  const saveStudio = async (payload, okMsg) => {
+    await updateBook(studioId, payload);
+    setSdMsg(okMsg);
+    await refresh();
+  };
+  const saveData = () =>
+    run(async () =>
+      saveStudio(
+        {
+          title_display: sd.title_display.trim(),
+          author_firstname: sd.author_firstname.trim(),
+          author_lastname: sd.author_lastname.trim(),
+          publisher_name_display: sd.publisher_name_display.trim(),
+          ...(sd.pages.trim() ? { pages: Number(sd.pages) } : {}),
+          ...(sd.year_first_published.trim() ? { year_first_published: Number(sd.year_first_published) } : {}),
+        },
+        "Daten gespeichert ✔"
+      )
+    );
+  // Verdeckt eingeben -> speichern -> Rad dreht sofort (Ratezeit sDur)
+  const spinStudio = (kind) =>
+    run(async () => {
+      const paid = parseEuro(sd.purchase_price);
+      const np = parseEuro(sd.new_price);
+      const npCur = sd.new_price_currency === "DM" ? "DM" : "EUR";
+      const yr = Number(sd.edition_year);
+      const payload = {};
+      if (kind === "price") {
+        if (paid == null) throw new Error("Kaufpreis eingeben (z. B. 0,50)");
+        payload.purchase_price = paid;
+      }
+      if (kind === "new") {
+        if (np == null) throw new Error("Neupreis eingeben (z. B. 9,99)");
+        Object.assign(payload, { new_price: np, new_price_currency: npCur, new_price_source: "book" });
+      }
+      if (kind === "year") {
+        if (!Number.isInteger(yr) || yr < 1450 || yr > new Date().getFullYear()) throw new Error("Jahr eingeben (z. B. 1987)");
+        payload.edition_year = yr;
+      }
+      await updateBook(studioId, payload);
+      const w =
+        kind === "year"
+          ? buildYearWheel(yr)
+          : kind === "new"
+          ? buildValueWheel(newWheelFor(np, npCur), np, npCur === "DM" ? dm : euro)
+          : buildWheel(typeForPrice(paid), paid);
+      const npEuro = np == null ? null : npCur === "DM" ? Math.round((np / DM_PER_EURO) * 100) / 100 : np;
+      const cmp = {
+        new: np == null ? null : npCur === "DM" ? dm(np) : euro(np),
+        newEuro: np != null && npCur === "DM" ? `≈ ${euro(npEuro)}` : null,
+        used: book?.usedPrice != null && (book?.usedCount || 0) >= MIN_OFFERS ? `~${euro(book.usedPrice)}` : null,
+        usedCount: (book?.usedCount || 0) >= MIN_OFFERS ? book.usedCount : null,
+        // Flohmarktpreis erst im Vergleich zeigen, wenn er schon geraten wurde oder gerade dran ist
+        paid: paid != null && (kind === "price" || sd.paidDone) ? euro(paid) : null,
+        saved: paid != null && npEuro && (kind === "price" || sd.paidDone) ? Math.max(0, Math.round((1 - paid / npEuro) * 100)) : null,
+      };
+      if (kind === "price") sdSet("paidDone", true);
+      setSt(
+        await api("/admin/live/roulette", {
+          method: "POST",
+          body: { bookId: studioId, kind, segs: w.segs, target: w.target, dur: sDur, compare: kind === "year" ? null : cmp },
+        })
+      );
+      setSdMsg(`🎰 Rad dreht ${sDur} s – Zuschauer raten`);
+      await refresh();
+    });
+  const studioRoulOn = !!(studioId && st?.roulette && st.roulette.bookId === studioId);
+
   // Photo Studio: Moderationskarte – Gesprächsaufhänger aus den vorhandenen Daten (nur für dich)
   const LANG_DE = { en: "Englisch", fr: "Französisch", es: "Spanisch", it: "Italienisch", sv: "Schwedisch", nl: "Niederländisch", ru: "Russisch", ja: "Japanisch", da: "Dänisch", no: "Norwegisch", pl: "Polnisch", pt: "Portugiesisch" };
   const moderation = (() => {
@@ -459,11 +607,11 @@ export default function LiveControlPage() {
     if (b.genre) t.push(`Genre ${b.genre} – „Euer Lieblingsgenre?“`);
     if (b.editionYear || b.year) {
       const y = b.editionYear || b.year;
-      t.push(`Gedruckt ${y}${b.year && b.editionYear && String(b.year) !== String(b.editionYear) ? `, zuerst erschienen ${b.year}` : ""} – „Was meint ihr, wie alt ist es?“ (Jahr noch nicht verraten, das ist ein Tryout-Spiel)`);
+      t.push(`Gedruckt ${y}${b.year && b.editionYear && String(b.year) !== String(b.editionYear) ? `, zuerst erschienen ${b.year}` : ""} – „Was meint ihr, wie alt ist es?“ – dann unten das Jahres-Rad drehen`);
     }
     if (b.newPrice != null && b.purchasePrice != null) t.push(`Neu ${b.newPriceCurrency === "DM" ? "DM" : "€"} ${b.newPrice.toFixed(2).replace(".", ",")} – „Was hab ich auf dem Flohmarkt bezahlt?“ (${b.purchasePrice.toFixed(2).replace(".", ",")} €)`);
     t.push("„Cover-Bewertung 1–10 in den Chat!“");
-    t.push("Zum Schluss: „Würdet ihr das lesen? Ja oder Nein!“ – danach Register-Menü, „Speichern fürs Live“.");
+    t.push("Zum Schluss: „Würdet ihr das lesen? Ja oder Nein!“ – dann Cover ab, Breite messen, Barcode (oder später im Register-Menü „Speichern fürs Live“).");
     if (String(b.comment || "").trim()) t.push(`Deine Notiz: ${String(b.comment).trim().slice(0, 160)}`);
     return t;
   })();
@@ -542,6 +690,123 @@ export default function LiveControlPage() {
                   Nächstes Foto
                 </button>
               </div>
+              {sd ? (
+                <details className="zr-lc__mod">
+                  <summary className="zr-lc__label">✏️ Daten prüfen / ergänzen</summary>
+                  <div className="zr-lc__grid">
+                    <label className="zr-lc__field">
+                      Titel
+                      <input value={sd.title_display} onChange={(e) => sdSet("title_display", e.target.value)} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Autor Vorname
+                      <input value={sd.author_firstname} onChange={(e) => sdSet("author_firstname", e.target.value)} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Autor Nachname
+                      <input value={sd.author_lastname} onChange={(e) => sdSet("author_lastname", e.target.value)} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Verlag
+                      <input value={sd.publisher_name_display} onChange={(e) => sdSet("publisher_name_display", e.target.value)} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Seiten
+                      <input value={sd.pages} inputMode="numeric" onChange={(e) => sdSet("pages", e.target.value.replace(/\D/g, ""))} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Ersterscheinung
+                      <input value={sd.year_first_published} inputMode="numeric" maxLength={4} onChange={(e) => sdSet("year_first_published", e.target.value.replace(/\D/g, ""))} />
+                    </label>
+                  </div>
+                  <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={saveData} disabled={busy}>
+                    Daten speichern
+                  </button>
+                </details>
+              ) : null}
+
+              {sd ? (
+                <div className="zr-lc__mod">
+                  <div className="zr-lc__label">🎰 Verdeckt eingeben & raten lassen</div>
+                  <div className="zr-lc__hint">Die Zuschauer sehen die Werte nicht – nur das Rad.</div>
+                  <label className="zr-lc__field">
+                    Ratezeit {sDur} s
+                    <input type="range" min="15" max="60" step="5" value={sDur} onChange={(e) => setSDur(+e.target.value)} />
+                  </label>
+                  <div className="zr-lc__row">
+                    <label className="zr-lc__field">
+                      Kaufpreis €
+                      <input
+                        value={sd.purchase_price}
+                        inputMode="decimal"
+                        placeholder="0,50"
+                        onChange={(e) => sdSet("purchase_price", e.target.value.replace(/[^\d,.]/g, ""))}
+                      />
+                    </label>
+                    <button type="button" className="zr-lc__btn zr-lc__btn--roul" onClick={() => spinStudio("price")} disabled={busy || !sd.purchase_price}>
+                      Speichern & drehen
+                    </button>
+                  </div>
+                  <div className="zr-lc__row">
+                    <label className="zr-lc__field">
+                      Neupreis
+                      <span style={{ display: "flex", gap: 4 }}>
+                        <input
+                          value={sd.new_price}
+                          inputMode="decimal"
+                          placeholder="9,99"
+                          style={{ minWidth: 0 }}
+                          onChange={(e) => sdSet("new_price", e.target.value.replace(/[^\d,.]/g, ""))}
+                        />
+                        <select value={sd.new_price_currency} onChange={(e) => sdSet("new_price_currency", e.target.value)}>
+                          <option value="EUR">€</option>
+                          <option value="DM">DM</option>
+                        </select>
+                      </span>
+                    </label>
+                    <button type="button" className="zr-lc__btn zr-lc__btn--roul" onClick={() => spinStudio("new")} disabled={busy || !sd.new_price}>
+                      Speichern & drehen
+                    </button>
+                  </div>
+                  <div className="zr-lc__row">
+                    <label className="zr-lc__field">
+                      Jahr gedruckt
+                      <input
+                        value={sd.edition_year}
+                        inputMode="numeric"
+                        maxLength={4}
+                        placeholder="1987"
+                        onChange={(e) => sdSet("edition_year", e.target.value.replace(/\D/g, ""))}
+                      />
+                    </label>
+                    <button type="button" className="zr-lc__btn zr-lc__btn--roul" onClick={() => spinStudio("year")} disabled={busy || sd.edition_year.length !== 4}>
+                      Speichern & drehen
+                    </button>
+                  </div>
+                  {studioRoulOn ? (
+                    <div className="zr-lc__row">
+                      <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={stopRoulette} disabled={busy}>
+                        Rad ausblenden
+                      </button>
+                    </div>
+                  ) : null}
+                  <div className="zr-lc__row">
+                    <label className="zr-lc__field">
+                      Wer hatte recht? (optional)
+                      <input value={winner} maxLength={40} placeholder="z. B. Anna" onChange={(e) => setWinner(e.target.value)} />
+                    </label>
+                    <button type="button" className="zr-lc__btn zr-lc__btn--fire" onClick={celebrate} disabled={busy}>
+                      🎆 Richtig geraten!
+                    </button>
+                  </div>
+                  {sdMsg ? <div className="zr-lc__hint">{sdMsg}</div> : null}
+                </div>
+              ) : sdMsg ? (
+                <div className="zr-lc__err">{sdMsg}</div>
+              ) : null}
+
+              {keepBlock}
+
               {moderation.length ? (
                 <div className="zr-lc__mod">
                   <div className="zr-lc__label">🎙 Moderation</div>
@@ -704,7 +969,7 @@ export default function LiveControlPage() {
               )}
               <label className="zr-lc__field">
                 Ratezeit {rDur} s
-                <input type="range" min="5" max="45" value={rDur} onChange={(e) => setRDur(+e.target.value)} />
+                <input type="range" min="5" max="60" value={rDur} onChange={(e) => setRDur(+e.target.value)} />
               </label>
             </div>
             <div className="zr-lc__chips">
@@ -784,47 +1049,7 @@ export default function LiveControlPage() {
                 ✔ Bleibt im Lesestapel
               </button>
             ) : (
-            <div className="zr-lc__good">
-              <b>✔ Behalten:</b> Cover ab, Seitenbündel messen ({book.pages ?? "?"} Seiten), Breite eintippen.
-              <div className="zr-lc__row">
-                <label className="zr-lc__field">
-                  Breite cm
-                  <input
-                    value={width}
-                    inputMode="decimal"
-                    placeholder="z. B. 2,4"
-                    maxLength={5}
-                    onChange={(e) => setWidth(String(e.target.value || "").replace(/[^\d,.]/g, ""))}
-                  />
-                </label>
-                <div className="zr-lc__prev">
-                  {widthN == null ? "" : !preview ? "Prüfe …" : preview.err ? <span className="zr-lc__err">{preview.err}</span> : (
-                    <>
-                      Barcode wird <b>{preview.candidate}</b>
-                    </>
-                  )}
-                </div>
-              </div>
-              {confirmKeep ? (
-                <div className="zr-lc__row">
-                  <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={keep} disabled={busy || !preview?.candidate}>
-                    Ja, Barcode vergeben
-                  </button>
-                  <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setConfirmKeep(false)} disabled={busy}>
-                    Abbrechen
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="zr-lc__btn zr-lc__btn--keep"
-                  onClick={() => setConfirmKeep(true)}
-                  disabled={busy || !preview?.candidate}
-                >
-                  ✔ Behalten → Barcode
-                </button>
-              )}
-            </div>
+            keepBlock
             )}
 
             {confirmTrash ? (

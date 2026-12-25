@@ -265,6 +265,39 @@ export default function LivePage() {
     </section>
   ) : null;
 
+  // Roulette-Bühne (Kiste, Bestand, Photo Studio): das Buch liegt unter der Kamera, hier die Scheibe
+  const stage = roul && book ? (
+        <section key={book.id} className="zr-live__stage">
+          <div className="zr-live__ask">
+            {roul.kind === "year"
+              ? "When was this copy printed?"
+              : roul.kind === "new"
+              ? "What did it cost new in the store?"
+              : roul.kind === "used"
+              ? "What do people ask for it online, used?"
+              : "What did it cost at the flea market?"}
+          </div>
+          <div className="zr-live__wheel">
+            <PriceRoulette
+              key={roul.at}
+              kind={roul.kind}
+              segs={roul.segs}
+              target={roul.target}
+              dur={roul.dur}
+              jitter={roul.jitter}
+              spinKey={roul.at}
+              skip={roulSkip}
+              compare={roul.compare || null}
+            />
+          </div>
+          {roul.kind === "year" && yearShown && book.year && String(book.year) !== String(printed) ? (
+            <div className="zr-live__first">
+              First published: <b>{book.year}</b>
+            </div>
+          ) : null}
+        </section>
+  ) : null;
+
   // Bestand: verdecktes Seitenbündel
   const mystery = (
     <section key={book?.id || "none"} className="zr-live__idle">
@@ -299,8 +332,11 @@ export default function LivePage() {
       </header>
 
       {studio ? (
-        // Photo Studio: frisch fotografiertes Cover, automatisch zugeschnitten; Seitenzahl raten
-        !book ? (
+        // Photo Studio: frisch fotografiertes Cover, automatisch zugeschnitten; Seitenzahl raten,
+        // danach Preis/Jahr verdeckt eingegeben -> Roulette
+        roul && book ? (
+          stage
+        ) : !book ? (
           <section className="zr-live__idle">
             <div className="zr-live__idleQ">📸 Photo Studio</div>
             <div className="zr-live__idleHint">Next cover coming up – watch the camera!</div>
@@ -350,36 +386,7 @@ export default function LivePage() {
           <section className="zr-live__empty">{data ? "The box is empty – thanks for watching!" : "Loading …"}</section>
         )
       ) : roul && !reading ? (
-        // Roulette: das Buch liegt unter der Kamera, hier nur die Scheibe
-        <section key={book.id} className="zr-live__stage">
-          <div className="zr-live__ask">
-            {roul.kind === "year"
-              ? "When was this copy printed?"
-              : roul.kind === "new"
-              ? "What did it cost new in the store?"
-              : roul.kind === "used"
-              ? "What do people ask for it online, used?"
-              : "What did it cost at the flea market?"}
-          </div>
-          <div className="zr-live__wheel">
-            <PriceRoulette
-              key={roul.at}
-              kind={roul.kind}
-              segs={roul.segs}
-              target={roul.target}
-              dur={roul.dur}
-              jitter={roul.jitter}
-              spinKey={roul.at}
-              skip={roulSkip}
-              compare={roul.compare || null}
-            />
-          </div>
-          {roul.kind === "year" && yearShown && book.year && String(book.year) !== String(printed) ? (
-            <div className="zr-live__first">
-              First published: <b>{book.year}</b>
-            </div>
-          ) : null}
-        </section>
+        stage
       ) : hidden ? (
         mystery
       ) : reading || stock ? (
