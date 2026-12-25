@@ -504,7 +504,7 @@ export default function LiveControlPage() {
   const studioId = studio && book?.id ? book.id : null;
   const [sd, setSd] = useState(null); // Formular: Daten + verdeckte Werte
   const [sdMsg, setSdMsg] = useState("");
-  const [sDur, setSDur] = useState(30);
+  const [sDur, setSDur] = useState(15);
   useEffect(() => {
     setSd(null);
     setSdMsg("");
@@ -739,10 +739,16 @@ export default function LiveControlPage() {
                 <div className="zr-lc__mod">
                   <div className="zr-lc__label">🎰 Verdeckt eingeben & raten lassen</div>
                   <div className="zr-lc__hint">Die Zuschauer sehen die Werte nicht – nur das Rad.</div>
-                  <label className="zr-lc__field">
-                    Ratezeit {sDur} s
-                    <input type="range" min="10" max="30" step="5" value={sDur} onChange={(e) => setSDur(+e.target.value)} />
-                  </label>
+                  <div className="zr-lc__field">
+                    Ratezeit – je nach Stimmung im Chat
+                    <div className="zr-lc__tabs" role="group" aria-label="Ratezeit">
+                    {[10, 15, 20, 30].map((sec) => (
+                      <button key={sec} type="button" className={sDur === sec ? "is-on" : undefined} onClick={() => setSDur(sec)}>
+                        {sec} s
+                      </button>
+                    ))}
+                  </div>
+                  </div>
                   <div className="zr-lc__row">
                     <label className="zr-lc__field">
                       Kaufpreis €
@@ -970,10 +976,16 @@ export default function LiveControlPage() {
 
                 </>
               )}
-              <label className="zr-lc__field">
-                Ratezeit {rDur} s
-                <input type="range" min="5" max="30" value={rDur} onChange={(e) => setRDur(+e.target.value)} />
-              </label>
+              <div className="zr-lc__field">
+                Ratezeit
+                <div className="zr-lc__tabs" role="group" aria-label="Ratezeit">
+                    {[10, 15, 20, 30].map((sec) => (
+                      <button key={sec} type="button" className={rDur === sec ? "is-on" : undefined} onClick={() => setRDur(sec)}>
+                        {sec} s
+                      </button>
+                    ))}
+                  </div>
+              </div>
               <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setMix((m) => m + 1)} disabled={busy}>
                 🎲 Neu mischen
               </button>
