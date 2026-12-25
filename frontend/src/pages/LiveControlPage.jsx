@@ -29,12 +29,13 @@
 //        GET  /api/barcodes/preview-barcode       ?width=  (Vorschau, vergibt nichts)
 //        POST /api/admin/books/:id/register       { width_cm }  (Behalten: Barcode vergeben)
 //        PATCH /api/books/:id                     { reading_status: "abandoned" } (wie der Abandoned-Knopf)
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { apiUrl } from "../api/apiRoot";
 import { getBook, registerExistingBook, updateBook } from "../api/books";
 import { previewBarcode } from "../api/barcodes";
 import CoverCropEditor from "../components/CoverCropEditor";
 import LiveNavRow from "../components/LiveNavRow";
+import { priceValues, yearValues } from "../utils/rouletteWheels";
 
 const POLL_MS = 5_000;
 const MAX_RUNTIME_MS = 4 * 60 * 60_000;
@@ -130,6 +131,18 @@ function buildYearWheel(year) {
   return { segs: years.map(String), target: years.indexOf(y) };
 }
 
+// Felder mit plausiblen, zufällig gemischten Alternativen (utils/rouletteWheels.js)
+function mixWheel(kind, value, currency) {
+  if (kind === "year") {
+    const r = yearValues(value);
+    return { segs: r.values.map(String), target: r.target };
+  }
+  const grid = kind === "new" ? (currency === "DM" ? "newDM" : "newEUR") : "paid";
+  const fmt = kind === "new" && currency === "DM" ? dm : euro;
+  const r = priceValues(value, grid);
+  return { segs: r.values.map(fmt), target: r.target };
+}
+
 function berlinDate(offsetDays = 0) {
   const d = new Date(Date.now() + offsetDays * 86_400_000);
   return d.toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" }); // YYYY-MM-DD
@@ -217,14 +230,14 @@ export default function LiveControlPage() {
   const newP = book?.newPrice ?? null;
   const usedOk = book?.usedPrice != null && (book?.usedCount || 0) >= MIN_OFFERS;
   const usedP = usedOk ? book.usedPrice : null;
-  const wheel =
-    rKind === "year"
-      ? buildYearWheel(rYear)
-      : rKind === "new"
-      ? buildValueWheel(newWheelFor(newP, newCur), newP, newCur === "DM" ? dm : euro)
-      : rKind === "used"
-      ? buildValueWheel(USED_WHEEL, usedP, euro)
-      : buildWheel(rType, rPriceN);
+  // Bei jedem Dreh (und auf Knopfdruck) neu gemischt; gleiche Werte bleiben stabil, solange nichts geändert wird
+  const [mix, setMix] = useState(0);
+  const wheelValue = rKind === "year" ? Number(rYear) : rKind === "new" ? newP : rKind === "used" ? usedP : rPriceN;
+  const wheel = useMemo(
+    () => (wheelValue == null || !Number.isFinite(wheelValue) ? { segs: [], target: -1 } : mixWheel(rKind, wheelValue, newCur)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rKind, wheelValue, newCur, mix, book?.id]
+  );
   // Dreier-Vergleich für die Live-Ansicht nach dem Stopp (nur bekannte Werte)
   const paidKnown = rPriceN != null && !(book?.purchasePriceUnknown && !String(rPrice).trim());
   const newEuro = newP == null ? null : newCur === "DM" ? Math.round((newP / DM_PER_EURO) * 100) / 100 : newP;
@@ -238,14 +251,15 @@ export default function LiveControlPage() {
   };
   const rouletteOn = !!(book && st?.roulette && st.roulette.bookId === book.id);
   const spinRoulette = () =>
-    run(async () =>
+    run(async () => {
       setSt(
         await api("/admin/live/roulette", {
           method: "POST",
           body: { bookId: book.id, kind: rKind, segs: wheel.segs, target: wheel.target, dur: rDur, compare },
         })
-      )
-    );
+      );
+      setMix((m) => m + 1); // nächster Dreh mit neuen Alternativen
+    });
   const celebrate = () =>
     run(async () => {
       setSt(await api("/admin/live/celebrate", { method: "POST", body: { name: winner } }));
@@ -560,12 +574,7 @@ export default function LiveControlPage() {
         payload.edition_year = yr;
       }
       await updateBook(studioId, payload);
-      const w =
-        kind === "year"
-          ? buildYearWheel(yr)
-          : kind === "new"
-          ? buildValueWheel(newWheelFor(np, npCur), np, npCur === "DM" ? dm : euro)
-          : buildWheel(typeForPrice(paid), paid);
+      const w = mixWheel(kind, kind === "year" ? yr : kind === "new" ? np : paid, npCur);
       const npEuro = np == null ? null : npCur === "DM" ? Math.round((np / DM_PER_EURO) * 100) / 100 : np;
       const cmp = {
         new: np == null ? null : npCur === "DM" ? dm(np) : euro(np),
@@ -958,20 +967,16 @@ export default function LiveControlPage() {
                     Preis €
                     <input value={rPrice} inputMode="decimal" placeholder="0,50" onChange={(e) => setRPrice(e.target.value)} />
                   </label>
-                  <label className="zr-lc__field">
-                    Buchtyp
-                    <select value={rType} onChange={(e) => setRType(e.target.value)}>
-                      {Object.keys(ROULETTE_TYPES).map((k) => (
-                        <option key={k}>{k}</option>
-                      ))}
-                    </select>
-                  </label>
+
                 </>
               )}
               <label className="zr-lc__field">
                 Ratezeit {rDur} s
                 <input type="range" min="5" max="60" value={rDur} onChange={(e) => setRDur(+e.target.value)} />
               </label>
+              <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setMix((m) => m + 1)} disabled={busy}>
+                🎲 Neu mischen
+              </button>
             </div>
             <div className="zr-lc__chips">
               {wheel.segs.map((s, i) => (
