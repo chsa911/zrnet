@@ -40,6 +40,32 @@ function makeTicker() {
 const LABEL = { price: "Paid", new: "New", used: "Online used", year: "Printed" };
 const HUB = { price: "€ ?", new: "New ?", used: "Used ?", year: "Year ?" };
 
+// Drehverlauf: langsam anlaufen (Zahlen lesbar), schneller werden, eine Weile Schwung halten,
+// dann gleichmäßig auslaufen bis zum völligen Stillstand. Liefert 0..1 (zurückgelegter Weg).
+function makeSpinCurve({ start = 0.15, accel = 0.18, cruise = 0.45, steps = 600 } = {}) {
+  const smooth = (x) => x * x * (3 - 2 * x);
+  const speed = (t) =>
+    t < accel
+      ? start + (1 - start) * smooth(t / accel)
+      : t < cruise
+      ? 1
+      : Math.pow(1 - (t - cruise) / (1 - cruise), 2);
+  const cum = new Float64Array(steps + 1);
+  for (let i = 1; i <= steps; i++) {
+    const t0 = (i - 1) / steps;
+    const t1 = i / steps;
+    cum[i] = cum[i - 1] + ((speed(t0) + speed(t1)) / 2) * (t1 - t0);
+  }
+  const total = cum[steps];
+  return (p) => {
+    const x = Math.min(1, Math.max(0, p)) * steps;
+    const i = Math.floor(x);
+    if (i >= steps) return 1;
+    return (cum[i] + (cum[i + 1] - cum[i]) * (x - i)) / total;
+  };
+}
+const spinCurve = makeSpinCurve();
+
 export default function PriceRoulette({ kind = "price", segs, target, dur, jitter = 0, spinKey, skip = false, compare = null }) {
   const n = segs.length;
   const step = 360 / n;
@@ -58,7 +84,8 @@ export default function PriceRoulette({ kind = "price", segs, target, dur, jitte
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
     const tick = makeTicker();
     const start = rotRef.current % 360;
-    const turns = Math.max(4, Math.round(dur / 2.2));
+    // Umdrehungen: genug Schwung, aber nicht so schnell, dass man nichts mehr erkennt
+    const turns = Math.max(3, Math.round(dur / 3));
     const end = finalRot(turns) + (start > 0 ? 360 : 0);
     const t0 = performance.now();
     const ms = dur * 1000;
@@ -68,7 +95,7 @@ export default function PriceRoulette({ kind = "price", segs, target, dur, jitte
 
     const frame = (now) => {
       const p = Math.min(1, (now - t0) / ms);
-      const e = reduce ? p : 1 - Math.pow(1 - p, 4);
+      const e = reduce ? p : spinCurve(p);
       const r = start + (end - start) * e;
       rotRef.current = r;
       setRot(r);
