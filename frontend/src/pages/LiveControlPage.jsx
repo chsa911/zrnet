@@ -588,31 +588,32 @@ export default function LiveControlPage() {
     });
   const studioRoulOn = !!(studioId && st?.roulette && st.roulette.bookId === studioId);
 
-  // Photo Studio: Moderationskarte – Gesprächsaufhänger aus den vorhandenen Daten (nur für dich)
-  const LANG_DE = { en: "Englisch", fr: "Französisch", es: "Spanisch", it: "Italienisch", sv: "Schwedisch", nl: "Niederländisch", ru: "Russisch", ja: "Japanisch", da: "Dänisch", no: "Norwegisch", pl: "Polnisch", pt: "Portugiesisch" };
+  // Das Live läuft auf Englisch: Aufhänger zum Vorlesen auf Englisch, Hinweise für dich in Klammern
+  const LANG_EN = { de: "German", en: "English", fr: "French", es: "Spanish", it: "Italian", sv: "Swedish", nl: "Dutch", ru: "Russian", ja: "Japanese", da: "Danish", no: "Norwegian", pl: "Polish", pt: "Portuguese" };
   const moderation = (() => {
     if (!studio || !book) return [];
     const b = book;
     const t = [];
-    if (!b.title) t.push("Noch keine Daten: erzähl, wo das Buch herkommt (Flohmarkt, Stand, Kiste) – ISBN-Lookup läuft am Handy.");
+    if (!b.title) t.push("“This one just came from the flea market – let’s see what it is!” (ISBN-Lookup läuft am Handy)");
     t.push(
       b.pages != null
-        ? `Seiten raten: dick oder dünn? Tipp geben („mehr als ${Math.round(b.pages / 100) * 100 || 100}?“), dann 🔢 aufdecken – es sind ${b.pages}.`
-        : "Seitenzahl fehlt noch – beim Upload erfassen, dann raten lassen."
+        ? `“How many pages? Thick or thin – drop your guess!” Hint: “more than ${Math.round(b.pages / 100) * 100 || 100}?” (es sind ${b.pages}, dann 🔢 aufdecken)`
+        : "(Seitenzahl fehlt noch – beim Upload erfassen, dann raten lassen)"
     );
-    if (b.author) t.push(`„Kennt jemand ${b.author}? Schon was gelesen?“${b.authorNationality ? ` (${b.authorNationality})` : ""}`);
+    if (b.author) t.push(`“Anyone know ${b.author}? Read anything by them?”${b.authorNationality ? ` (${b.authorNationality})` : ""}`);
     const ol = String(b.originalLanguage || "").toLowerCase();
-    if (ol && ol !== "de") t.push(`Übersetzt aus dem ${LANG_DE[ol] || ol.toUpperCase()} – „Wer liest lieber im Original?“`);
-    if (b.titleEn && b.titleEn !== b.title) t.push(`Englischer Titel „${b.titleEn}“ – „Klingt das auf Englisch spannender?“`);
-    if (b.genre) t.push(`Genre ${b.genre} – „Euer Lieblingsgenre?“`);
+    if (ol && ol !== "de" && ol !== "en") t.push(`“Translated from ${LANG_EN[ol] || ol.toUpperCase()} – who reads in the original?”`);
+    if (b.titleEn && b.titleEn !== b.title) t.push(`“In English it would be called ‘${b.titleEn}’ – would you pick it up?”`);
+    if (b.genre) t.push(`“${b.genre} – what’s your favorite kind of book?”`);
     if (b.editionYear || b.year) {
       const y = b.editionYear || b.year;
-      t.push(`Gedruckt ${y}${b.year && b.editionYear && String(b.year) !== String(b.editionYear) ? `, zuerst erschienen ${b.year}` : ""} – „Was meint ihr, wie alt ist es?“ – dann unten das Jahres-Rad drehen`);
+      t.push(`“How old is this copy?” (gedruckt ${y}${b.year && b.editionYear && String(b.year) !== String(b.editionYear) ? `, zuerst erschienen ${b.year}` : ""} – Jahres-Rad drehen)`);
     }
-    if (b.newPrice != null && b.purchasePrice != null) t.push(`Neu ${b.newPriceCurrency === "DM" ? "DM" : "€"} ${b.newPrice.toFixed(2).replace(".", ",")} – „Was hab ich auf dem Flohmarkt bezahlt?“ (${b.purchasePrice.toFixed(2).replace(".", ",")} €)`);
-    t.push("„Cover-Bewertung 1–10 in den Chat!“");
-    t.push("Zum Schluss: „Würdet ihr das lesen? Ja oder Nein!“ – dann Cover ab, Breite messen, Barcode (oder später im Register-Menü „Speichern fürs Live“).");
-    if (String(b.comment || "").trim()) t.push(`Deine Notiz: ${String(b.comment).trim().slice(0, 160)}`);
+    if (b.newPrice != null) t.push(`“What did it cost new in the store?” (${b.newPriceCurrency === "DM" ? "DM" : "€"} ${b.newPrice.toFixed(2).replace(".", ",")} – Neupreis-Rad)`);
+    t.push("“And what did I pay at the flea market?” (Kaufpreis-Rad)");
+    t.push("“Rate the cover from 1 to 10 in the chat!”");
+    t.push("“Would you read it – yes or no?” (dann Cover ab, Breite messen, Barcode)");
+    if (String(b.comment || "").trim()) t.push(`(Deine Notiz: ${String(b.comment).trim().slice(0, 160)})`);
     return t;
   })();
   // Photo Studio
@@ -809,7 +810,7 @@ export default function LiveControlPage() {
 
               {moderation.length ? (
                 <div className="zr-lc__mod">
-                  <div className="zr-lc__label">🎙 Moderation</div>
+                  <div className="zr-lc__label">🎙 Moderation (English)</div>
                   <ul>
                     {moderation.map((m) => (
                       <li key={m}>{m}</li>

@@ -74,6 +74,10 @@ function authorLine(b) {
   return [nat ? `${nat} author` : null, life || null].filter(Boolean).join(" · ");
 }
 // Sprach-Kennzeichen: "Original language: EN" bzw. "Translated from EN" (Ausgabe in anderer Sprache)
+function isEnglish(b) {
+  return String(b?.originalLanguage || b?.language || "").toLowerCase() === "en";
+}
+
 function langBadge(b) {
   const code = (x) => String(x || "").trim().slice(0, 5).toUpperCase();
   const orig = code(b.originalLanguage || b.language);
@@ -252,7 +256,10 @@ export default function LivePage() {
             “{book.titleEn}”{book.titleEnKind ? <small>{TITLE_EN_KIND[book.titleEnKind] || ""}</small> : null}
           </div>
         ) : null}
-        {book.subtitle ? <div className="zr-live__subtitle">{book.subtitle}</div> : null}
+        {/* Live auf Englisch: Untertitel übersetzt; ohne Übersetzung nur bei englischen Büchern */}
+        {book.subtitleEn || (book.subtitle && isEnglish(book)) ? (
+          <div className="zr-live__subtitle">{book.subtitleEn || book.subtitle}</div>
+        ) : null}
         <dl className="zr-live__meta">
           {meta.map((m) => (
             <div key={m.k} className={m.guess ? "is-guess" : m.first ? "is-first" : undefined}>
@@ -457,7 +464,7 @@ export default function LivePage() {
 
       {storyText ? (
         <aside key={live.storyBookId} className="zr-live__story">
-          <div className="zr-live__storyHead">★ Wusstest du?</div>
+          <div className="zr-live__storyHead">★ Did you know?</div>
           <div className="zr-live__storyText">{storyText}</div>
         </aside>
       ) : null}

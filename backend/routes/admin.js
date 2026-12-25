@@ -1048,8 +1048,10 @@
             if (!text) {
               return res.status(422).json({ error: "no_story", message: "Zu diesem Buch gibt es keinen Kommentar." });
             }
+            // Live auf Englisch: Kommentar (deutsch notiert) übersetzt einblenden, sonst Original
+            const en = await require("../services/titleTranslate").toEnglish(text);
             liveState.storyBookId = bookId;
-            liveState.storyText = text;
+            liveState.storyText = en?.text || text;
           } catch (e) {
             console.error("POST /api/admin/live/reveal error", e);
             return res.status(500).json({ error: "live_reveal_failed" });
@@ -1570,6 +1572,23 @@
             ? await pool.query(`SELECT count(*)::int AS n FROM public.books b WHERE b.reading_status::text = 'in_progress'`)
             : await pool.query(`SELECT count(*)::int AS n ${QUEUE} AND (cardinality($${params.length}::text[]) >= 0)`, params);
           const r = rows[0];
+          // Live auf Englisch: fehlenden englischen Titel und Untertitel sofort übersetzen (DeepL,
+          // zwischengespeichert). Ohne DEEPL_API_KEY bleibt es beim Original.
+          if (r && !(stock && !liveState.stockRevealed && !control)) {
+            const tt = require("../services/titleTranslate");
+            const lang = String(r.original_language || r.language || "").toLowerCase();
+            if (r.title && !r.title_en && lang !== "en") {
+              const t = await tt.titleForLive(pool, r.id, r.title);
+              if (t) {
+                r.title_en = t.title;
+                r.title_en_kind = t.kind;
+              }
+            }
+            if (r.subtitle && lang !== "en") {
+              const st = await tt.toEnglish(r.subtitle);
+              r.subtitle_en = st?.text || null;
+            }
+          }
           // Photo Studio: frisches Upload, Cover zugeschnitten (Vorschlag, nach "✔ Passt" das aktive)
           if (studio) {
             res.setHeader("Cache-Control", "no-store");
@@ -1583,6 +1602,7 @@
                 id: r.id,
                 title: r.title || null,
                 subtitle: r.subtitle || null,
+                subtitleEn: r.subtitle_en || null,
                 author: r.author || null,
                 publisher: r.publisher || null,
                 titleEn: r.title_en || null,
@@ -1629,6 +1649,7 @@
                   id: r.id,
                   title: r.title || null,
                   subtitle: r.subtitle || null,
+                  subtitleEn: r.subtitle_en || null,
                   author: r.author || null,
                   publisher: r.publisher || null,
                   pages: r.pages ?? null,
