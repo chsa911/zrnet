@@ -984,6 +984,7 @@
         stockRevealed: false,
         studioSince: null, // ms; Uploads ab hier zählen im Photo Studio
         studioPagesBookId: null, // Seitenzahl dieses Buchs ist aufgedeckt
+        prophecy: null, // "Will I read it?" – Zuschauer sagen voraus: { bookId, dur, at }
         coverFix: null, // Cover-Werkstatt im Live: { bookId, phase: "working"|"done", before, after, at }
         at: 0,
       };
@@ -1002,6 +1003,7 @@
         stockRevealed: liveState.stockRevealed,
         studioSince: liveState.studioSince,
         studioPagesBookId: liveState.studioPagesBookId,
+        prophecy: liveState.prophecy,
         coverFix: liveState.coverFix,
         at: liveState.at,
       });
@@ -1112,6 +1114,23 @@
 
       // POST /api/admin/live/read  { bookId, minutes }  – Probelesen starten (Uhr im Live)
       //                           { stop: true }       – Probelesen beenden
+      // POST /api/admin/live/prophecy  { bookId, dur }  – "Will I read it?" Zuschauer tippen Lesen/Müll
+      //      /api/admin/live/prophecy  { stop: true }
+      // Bleibt stehen, bis die Entscheidung (Behalten/Müll) fällt oder gestoppt wird.
+      router.post("/live/prophecy", (req, res) => {
+        if (req.body?.stop === true) {
+          liveState.prophecy = null;
+        } else {
+          const bookId = String(req.body?.bookId || "").trim().toLowerCase();
+          if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
+          const dur = Math.min(60, Math.max(5, Number(req.body?.dur) || 20));
+          liveState.prophecy = { bookId, dur, at: Date.now() };
+          liveState.roulette = null;
+        }
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
       router.post("/live/read", (req, res) => {
         const b = req.body || {};
         if (b.stop) {
@@ -1170,6 +1189,11 @@
             at: Date.now(),
           };
           if (liveState.reading?.bookId === bookId) liveState.reading = null;
+          // Prophezeiung bleibt als Auflösung in der Ergebnis-Einblendung sichtbar
+          if (liveState.prophecy?.bookId === bookId) {
+            liveState.result.prophecy = true;
+            liveState.prophecy = null;
+          }
           // Bestand: nach dem Urteil wartet die Ansicht auf das nächste Bündel
           if (liveState.stockBookId === bookId) {
             liveState.stockBookId = null;
@@ -1319,6 +1343,8 @@
         liveState.mode = "studio";
         liveState.studioSince = Date.now();
         liveState.studioPagesBookId = null;
+        liveState.prophecy = null;
+        liveState.result = null;
         liveState.coverFix = null;
         liveState.at = Date.now();
         return res.json(publicState());

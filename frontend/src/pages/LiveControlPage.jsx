@@ -454,6 +454,53 @@ export default function LiveControlPage() {
               ) : null}
             </div>
   );
+  // "Will I read it?" – Zuschauer sagen voraus, bis die Entscheidung fällt
+  const [pDur, setPDur] = useState(20);
+  const prophecyOn = !!(book && st?.prophecy && st.prophecy.bookId === book.id);
+  const startProphecy = () =>
+    run(async () => setSt(await api("/admin/live/prophecy", { method: "POST", body: { bookId: book.id, dur: pDur } })));
+  const stopProphecy = () => run(async () => setSt(await api("/admin/live/prophecy", { method: "POST", body: { stop: true } })));
+  const prophecyBlock = book ? (
+    <div className="zr-lc__mod">
+      <div className="zr-lc__label">🔮 Prophezeiung: „Will I read it?“</div>
+      <div className="zr-lc__hint">Zuschauer tippen READ IT oder TRASH IT. Bleibt stehen, bis du entscheidest.</div>
+      <div className="zr-lc__tabs" role="group" aria-label="Tippzeit">
+        {[10, 15, 20, 30].map((sec) => (
+          <button key={sec} type="button" className={pDur === sec ? "is-on" : undefined} onClick={() => setPDur(sec)}>
+            {sec} s
+          </button>
+        ))}
+      </div>
+      <div className="zr-lc__row">
+        <button type="button" className="zr-lc__btn zr-lc__btn--read" onClick={startProphecy} disabled={busy}>
+          {prophecyOn ? "🔮 Neu starten" : "🔮 Vorhersage starten"}
+        </button>
+        {prophecyOn ? (
+          <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={stopProphecy} disabled={busy}>
+            Ausblenden
+          </button>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
+  // Müll: abandoned (Kiste und Photo Studio)
+  const trashBlock = book ? (
+    confirmTrash ? (
+      <div className="zr-lc__row">
+        <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={trash} disabled={busy}>
+          Ja, in den Müll
+        </button>
+        <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setConfirmTrash(false)} disabled={busy}>
+          Abbrechen
+        </button>
+      </div>
+    ) : (
+      <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={() => setConfirmTrash(true)} disabled={busy}>
+        🗑 Schlecht → Müll (abandoned)
+      </button>
+    )
+  ) : null;
+
   // Behalten: Cover ab -> Breite -> Barcode (Kiste und Photo Studio)
   const keepBlock = book ? (
             <div className="zr-lc__good">
@@ -821,7 +868,10 @@ export default function LiveControlPage() {
                 <div className="zr-lc__err">{sdMsg}</div>
               ) : null}
 
+              {prophecyBlock}
+
               {keepBlock}
+              {trashBlock}
 
               {moderation.length ? (
                 <div className="zr-lc__mod">

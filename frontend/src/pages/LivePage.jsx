@@ -218,10 +218,19 @@ export default function LivePage() {
   const hidden = !!book?.hidden; // Bestand, Cover noch nicht aufgedeckt
   const storyText = book && live?.storyBookId === book.id ? live.storyText : "";
   const reading = book && live?.reading?.bookId === book.id ? live.reading : null;
-  const result = live?.result && Date.now() - live.result.at < RESULT_MS ? live.result : null;
+  // Ergebnis (Behalten/Müll): im Photo Studio bleibt es stehen, bis das nächste Buch beginnt;
+  // in der Kiste/im Bestand kommt sofort das nächste Buch, dort RESULT_MS lang.
+  const studioNow = (live?.mode || data?.mode) === "studio";
+  const result =
+    live?.result &&
+    (studioNow ? !!book && live.result.bookId === book.id : Date.now() - live.result.at < RESULT_MS)
+      ? live.result
+      : null;
+  // "Will I read it?" – Vorhersage der Zuschauer, bis die Entscheidung fällt
+  const prophecy = book && live?.prophecy?.bookId === book.id && !result ? live.prophecy : null;
   // Cover-Werkstatt im Live: "Restoring the cover …", danach 7 s Vorher -> Nachher
   const cf = live?.coverFix && book && live.coverFix.bookId === book.id ? live.coverFix : null;
-  const now = useTick(!!reading || !!result || !!cf);
+  const now = useTick(!!reading || !!result || !!cf || !!prophecy);
   const fix = cf && (cf.phase === "working" || now - cf.at < 7000) ? cf : null;
   // Beim Probelesen tritt die Roulette-Scheibe zurück
   const roul =
@@ -461,7 +470,21 @@ export default function LivePage() {
         </aside>
       ) : null}
 
-      {result && result.at + RESULT_MS > now ? (
+      {prophecy ? (
+        <aside key={prophecy.at} className="zr-live__reading zr-live__prophecy">
+          <span className="zr-live__readHead">🔮 Will I read it?</span>
+          {prophecy.at + prophecy.dur * 1000 > now ? (
+            <span className={`zr-live__clock${prophecy.at + prophecy.dur * 1000 - now <= 5_000 ? " is-end" : ""}`}>
+              {mmss(prophecy.at + prophecy.dur * 1000 - now)}
+            </span>
+          ) : (
+            <span className="zr-live__clock">Closed</span>
+          )}
+          <span className="zr-live__vote">Predict in the chat: 📖 READ IT or 🗑️ TRASH IT</span>
+        </aside>
+      ) : null}
+
+      {result && (studioNow || result.at + RESULT_MS > now) ? (
         <div key={result.at} className={`zr-live__result is-${result.kind}`}>
           <img src={result.cover} alt="" />
           <div className="zr-live__resText">
@@ -469,6 +492,11 @@ export default function LivePage() {
               {result.kind === "keep" ? "Keep ✔" : result.kind === "stay" ? "Stays ✔" : "Trash ✗"}
             </div>
             {result.kind === "stay" ? <div className="zr-live__resTitle">Back on the reading pile</div> : null}
+            {result.prophecy ? (
+              <div className="zr-live__resProph">
+                {result.kind === "trash" ? "🔮 Who predicted TRASH IT?" : "🔮 Who predicted READ IT?"}
+              </div>
+            ) : null}
             <div className="zr-live__resTitle">{result.titleEn || result.title || ""}</div>
             {result.kind === "keep" && result.barcode ? (
               <div className="zr-live__resCode">
@@ -635,6 +663,8 @@ const CSS = `
 .zr-live__readHead { font-size: 4.4vmin; font-weight: 900; text-transform: uppercase; }
 .zr-live__clock { font-size: 6.4vmin; font-weight: 900; font-variant-numeric: tabular-nums; background: rgba(0,0,0,.25); padding: .2vmin 2vmin; border-radius: 1.6vmin; }
 .zr-live__clock.is-end { background: #e9b949; color: #17161b; animation: zrLivePulse 1s ease-in-out infinite; }
+.zr-live__prophecy { background: #5b3fa8; }
+.zr-live__resProph { margin-top: 1.4vmin; font-size: 3.6vmin; font-weight: 800; color: #e9b949; }
 .zr-live__vote { flex-basis: 100%; text-align: center; font-size: 3.4vmin; font-weight: 700; }
 .zr-live__result {
   position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; gap: 4vmin;
