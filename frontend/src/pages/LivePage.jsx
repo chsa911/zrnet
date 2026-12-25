@@ -74,6 +74,11 @@ function authorLine(b) {
   return [nat ? `${nat} author` : null, life || null].filter(Boolean).join(" · ");
 }
 // Sprach-Kennzeichen: "Original language: EN" bzw. "Translated from EN" (Ausgabe in anderer Sprache)
+// Englischer Titel (offizielle Ausgabe, unsere Übersetzung oder englisches Original); sonst Original
+function englishTitle(b) {
+  return b?.titleEn || b?.title || "";
+}
+
 function isEnglish(b) {
   return String(b?.originalLanguage || b?.language || "").toLowerCase() === "en";
 }
@@ -249,13 +254,14 @@ export default function LivePage() {
             {authorLine(book) ? <small>{authorLine(book)}</small> : null}
           </div>
         ) : null}
-        <h1 className="zr-live__title">{book.title || "Untitled"}</h1>
-        {langBadge(book) ? <div className="zr-live__lang">{langBadge(book)}</div> : null}
-        {book.titleEn && book.titleEn !== book.title ? (
-          <div className="zr-live__titleEn">
-            “{book.titleEn}”{book.titleEnKind ? <small>{TITLE_EN_KIND[book.titleEnKind] || ""}</small> : null}
+        {/* Live auf Englisch: englischer Titel groß, Originaltitel klein darunter */}
+        <h1 className="zr-live__title">{englishTitle(book) || "Untitled"}</h1>
+        {book.titleEn && book.titleEn !== book.title && book.title ? (
+          <div className="zr-live__origTitle">
+            Original title: “{book.title}”{book.titleEnKind ? <small>{TITLE_EN_KIND[book.titleEnKind] || ""}</small> : null}
           </div>
         ) : null}
+        {langBadge(book) ? <div className="zr-live__lang">{langBadge(book)}</div> : null}
         {/* Live auf Englisch: Untertitel übersetzt; ohne Übersetzung nur bei englischen Büchern */}
         {book.subtitleEn || (book.subtitle && isEnglish(book)) ? (
           <div className="zr-live__subtitle">{book.subtitleEn || book.subtitle}</div>
@@ -359,11 +365,11 @@ export default function LivePage() {
             </div>
             <div className="zr-live__text">
               {book.author ? <div className="zr-live__author">{book.author}</div> : null}
-              <h1 className="zr-live__title">{book.title || "New arrival"}</h1>
-              {langBadge(book) ? <div className="zr-live__lang">{langBadge(book)}</div> : null}
-              {book.titleEn && book.titleEn !== book.title ? (
-                <div className="zr-live__titleEn">“{book.titleEn}”</div>
+              <h1 className="zr-live__title">{englishTitle(book) || "New arrival"}</h1>
+              {book.titleEn && book.titleEn !== book.title && book.title ? (
+                <div className="zr-live__origTitle">Original title: “{book.title}”</div>
               ) : null}
+              {langBadge(book) ? <div className="zr-live__lang">{langBadge(book)}</div> : null}
               <dl className="zr-live__meta">
                 {book.genre ? (
                   <div>
@@ -556,6 +562,8 @@ const CSS = `
 .zr-live__idleYear span { display: block; font-size: 3.6vmin; color: var(--muted); margin-top: 1vmin; }
 .zr-live__author small { display: block; font-size: .62em; font-weight: 500; color: var(--muted); margin-top: .4vmin; }
 .zr-live__lang { display: inline-block; margin-top: 1vmin; font-size: 2.6vmin; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; padding: .5vmin 1.6vmin; border-radius: 99vmin; border: .3vmin solid currentColor; color: var(--muted); }
+.zr-live__origTitle { font-size: 3.2vmin; margin-top: .4vmin; color: var(--muted); }
+.zr-live__origTitle small { display: inline-block; margin-left: 1.4vmin; font-size: .7em; color: #e9b949; text-transform: uppercase; letter-spacing: .06em; }
 .zr-live__titleEn { font-size: 4.4vmin; font-style: italic; margin-top: .6vmin; color: #e9b949; }
 .zr-live__titleEn small { display: inline-block; margin-left: 1.4vmin; font-size: .55em; font-style: normal; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .zr-live__empty { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 5vmin; color: var(--muted); }
