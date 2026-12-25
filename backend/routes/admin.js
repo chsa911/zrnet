@@ -405,6 +405,10 @@
             return res.status(404).json({ error: "book_not_found_for_cover", id });
           }
 
+          // Photo Studio im Live: frisches Foto sofort automatisch zuschneiden (im Hintergrund),
+          // die Live-Ansicht zeigt es, sobald der Vorschlag fertig ist.
+          if (liveState.mode === "studio") studioPropose(id, true);
+
           const v = Date.now();
           return res.json({
             ok: true,
@@ -973,9 +977,13 @@
         // Tryout: "new" = Warteschlange der fürs Live vorbereiteten Bücher (in_stock),
         //         "stock" = Bestand (in_progress, Cover schon ab): Buch wird per Barcode geladen,
         //         die Zuschauer sehen erst nur das Seitenbündel, dann wird das Cover aufgedeckt.
+        //         "studio" = Photo Studio: das neueste Handy-Upload seit studioSince erscheint
+        //         sofort zugeschnitten, Seitenzahl wird per Knopf aufgedeckt.
         mode: "new",
         stockBookId: null,
         stockRevealed: false,
+        studioSince: null, // ms; Uploads ab hier zählen im Photo Studio
+        studioPagesBookId: null, // Seitenzahl dieses Buchs ist aufgedeckt
         coverFix: null, // Cover-Werkstatt im Live: { bookId, phase: "working"|"done", before, after, at }
         at: 0,
       };
@@ -992,9 +1000,25 @@
         mode: liveState.mode,
         stockBookId: liveState.stockBookId,
         stockRevealed: liveState.stockRevealed,
+        studioSince: liveState.studioSince,
+        studioPagesBookId: liveState.studioPagesBookId,
         coverFix: liveState.coverFix,
         at: liveState.at,
       });
+
+      // Photo Studio: Zuschnitt-Vorschlag im Hintergrund erzeugen (höchstens einmal gleichzeitig je Buch)
+      const studioBusy = new Set();
+      function studioPropose(id, force = false) {
+        if (studioBusy.has(id)) return;
+        studioBusy.add(id);
+        require("../services/coverCrop")
+          .propose(id, { force })
+          .catch((e) => console.error("[studio] auto-crop failed", id, e?.message || e))
+          .finally(() => {
+            studioBusy.delete(id);
+            liveState.at = Date.now();
+          });
+      }
 
       router.get("/live/state", (_req, res) => {
         res.setHeader("Cache-Control", "no-store");
@@ -1276,11 +1300,34 @@
         }
       });
 
-      // POST /api/admin/live/mode  { mode: "new"|"stock" }  – Tryout mit neuen Büchern oder Bestand
+      // POST /api/admin/live/studio/pages  { bookId, show }  – Photo Studio: Seitenzahl aufdecken
+      router.post("/live/studio/pages", (req, res) => {
+        const show = req.body?.show !== false;
+        const bookId = String(req.body?.bookId || "").trim().toLowerCase();
+        if (show && !UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
+        liveState.studioPagesBookId = show ? bookId : null;
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/studio/restart  – Photo Studio: wieder auf das nächste Upload warten
+      router.post("/live/studio/restart", (_req, res) => {
+        liveState.mode = "studio";
+        liveState.studioSince = Date.now();
+        liveState.studioPagesBookId = null;
+        liveState.coverFix = null;
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/mode  { mode: "new"|"stock"|"studio" }  – Tryout mit neuen Büchern oder Bestand
       router.post("/live/mode", (req, res) => {
-        const mode = req.body?.mode === "stock" ? "stock" : "new";
+        const mode = ["stock", "studio"].includes(req.body?.mode) ? req.body.mode : "new";
         if (mode !== liveState.mode) {
           liveState.mode = mode;
+          liveState.studioSince = mode === "studio" ? Date.now() : null;
+          liveState.studioPagesBookId = null;
+          liveState.coverFix = null;
           liveState.stockBookId = null;
           liveState.stockRevealed = false;
           liveState.reading = null;
@@ -1463,6 +1510,7 @@
         if (!pool) return res.status(500).json({ error: "pgPool missing" });
         const { UP, QUEUE, ORDER, params } = liveQueueSql();
         const stock = liveState.mode === "stock";
+        const studio = liveState.mode === "studio";
         const control = req.query.control === "1";
         try {
           const { rows } = await pool.query(
@@ -1500,15 +1548,73 @@
             FROM public.books b
             LEFT JOIN public.authors a ON a.id = b.author_id
             LEFT JOIN public.publishers p ON p.id = b.publisher_id
-            WHERE ${stock ? "b.id = $1::uuid" : `b.id = (SELECT b.id ${QUEUE} ORDER BY ${ORDER} LIMIT 1)`}
+            WHERE ${
+              stock
+                ? "b.id = $1::uuid"
+                : studio
+                ? `b.id = (SELECT b2.id FROM public.books b2
+                     WHERE (b2.raw->'capture'->>'coverUploadedAt') IS NOT NULL
+                       AND (b2.raw->'capture'->>'coverUploadedAt')::timestamptz >= to_timestamp($1::double precision / 1000)
+                     ORDER BY (b2.raw->'capture'->>'coverUploadedAt')::timestamptz DESC LIMIT 1)`
+                : `b.id = (SELECT b.id ${QUEUE} ORDER BY ${ORDER} LIMIT 1)`
+            }
             `,
-            stock ? [liveState.stockBookId || "00000000-0000-0000-0000-000000000000"] : params
+            stock
+              ? [liveState.stockBookId || "00000000-0000-0000-0000-000000000000"]
+              : studio
+              ? [liveState.studioSince || Date.now()]
+              : params
           );
           // count braucht den Später-Parameter nicht, Postgres verlangt aber alle $n
           const { rows: cnt } = stock
             ? await pool.query(`SELECT count(*)::int AS n FROM public.books b WHERE b.reading_status::text = 'in_progress'`)
             : await pool.query(`SELECT count(*)::int AS n ${QUEUE} AND (cardinality($${params.length}::text[]) >= 0)`, params);
           const r = rows[0];
+          // Photo Studio: frisches Upload, Cover zugeschnitten (Vorschlag, nach "✔ Passt" das aktive)
+          if (studio) {
+            res.setHeader("Cache-Control", "no-store");
+            if (!r) return res.json({ book: null, remaining: 0, mode: "studio" });
+            const coverCrop = require("../services/coverCrop");
+            const ci = coverCrop.info(r.id);
+            if (!ci.state && ci.raw) studioPropose(r.id);
+            const pagesOpen = control || liveState.studioPagesBookId === r.id;
+            return res.json({
+              book: {
+                id: r.id,
+                title: r.title || null,
+                subtitle: r.subtitle || null,
+                author: r.author || null,
+                publisher: r.publisher || null,
+                titleEn: r.title_en || null,
+                titleEnKind: r.title_en_kind || null,
+                language: r.language || null,
+                originalLanguage: r.original_language || null,
+                genre: r.genre || null,
+                pages: pagesOpen ? r.pages ?? null : null,
+                pagesKnown: r.pages != null,
+                cropState: ci.state || (ci.raw ? "working" : "no_photo"),
+                // nur für die Steuerseite (Moderationskarte), nie für die Live-Ansicht
+                ...(control
+                  ? {
+                      editionYear: r.edition_year || null,
+                      year: r.year || null,
+                      authorNationality: r.author_nationality || null,
+                      purchasePrice: r.purchase_price != null ? Number(r.purchase_price) : null,
+                      newPrice: r.new_price != null ? Number(r.new_price) : null,
+                      newPriceCurrency: r.new_price_currency || null,
+                      comment: r.comment || "",
+                    }
+                  : {}),
+                cover:
+                  ci.state === "accepted"
+                    ? liveCover(r.id, Date.parse(ci.at || 0) || 0)
+                    : ci.proposal || null,
+                uploadedAt: r.uploaded_at,
+              },
+              remaining: 0,
+              mode: "studio",
+            });
+          }
           // Bestand, noch verdeckt: die Live-Ansicht bekommt nur die Id (für Roulette/Probelesen),
           // nichts, was das Buch verrät. Die Steuerseite sieht alles.
           if (r && stock && !liveState.stockRevealed && !control) {

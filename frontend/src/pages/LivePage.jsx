@@ -102,6 +102,7 @@ export default function LivePage() {
   const [stopped, setStopped] = useState(false);
   const [fresh, setFresh] = useState(false);
   const lastId = useRef(null);
+  const reloadRef = useRef(() => {});
   const [live, setLive] = useState(null);
 
   useEffect(() => {
@@ -151,6 +152,7 @@ export default function LivePage() {
       }
     };
 
+    reloadRef.current = load;
     load();
     const timer = setInterval(load, pollMs);
     const onVis = () => document.visibilityState === "visible" && load();
@@ -186,6 +188,14 @@ export default function LivePage() {
 
   const book = data?.book || null;
   const stock = (data?.mode || live?.mode) === "stock";
+  const studio = (live?.mode || data?.mode) === "studio";
+  // Photo Studio: bei jeder Änderung (neues Foto zugeschnitten, Seiten aufgedeckt, Modus) sofort neu laden
+  const liveAt = live?.at || 0;
+  const liveMode = live?.mode || null;
+  useEffect(() => {
+    if (liveMode === "studio" || data?.mode === "studio") reloadRef.current();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveAt, liveMode]);
   const hidden = !!book?.hidden; // Bestand, Cover noch nicht aufgedeckt
   const storyText = book && live?.storyBookId === book.id ? live.storyText : "";
   const reading = book && live?.reading?.bookId === book.id ? live.reading : null;
@@ -274,7 +284,9 @@ export default function LivePage() {
           Flohmarkt-<b>Roulette</b>
         </span>
         <span className="zr-live__count">
-          {stock ? (
+          {studio ? (
+            <>📸 Photo Studio</>
+          ) : stock ? (
             <>
               Reading pile: <b>{data?.remaining ?? "–"}</b>
             </>
@@ -286,7 +298,52 @@ export default function LivePage() {
         </span>
       </header>
 
-      {!book ? (
+      {studio ? (
+        // Photo Studio: frisch fotografiertes Cover, automatisch zugeschnitten; Seitenzahl raten
+        !book ? (
+          <section className="zr-live__idle">
+            <div className="zr-live__idleQ">📸 Photo Studio</div>
+            <div className="zr-live__idleHint">Next cover coming up – watch the camera!</div>
+          </section>
+        ) : (
+          <section key={book.id} className={`zr-live__book${fresh ? " is-fresh" : ""}`}>
+            <div className="zr-live__coverWrap">
+              {book.cover ? (
+                <img className="zr-live__cover" src={book.cover} alt="" />
+              ) : (
+                <div className="zr-live__develop">Developing the photo …</div>
+              )}
+            </div>
+            <div className="zr-live__text">
+              {book.author ? <div className="zr-live__author">{book.author}</div> : null}
+              <h1 className="zr-live__title">{book.title || "New arrival"}</h1>
+              {langBadge(book) ? <div className="zr-live__lang">{langBadge(book)}</div> : null}
+              {book.titleEn && book.titleEn !== book.title ? (
+                <div className="zr-live__titleEn">“{book.titleEn}”</div>
+              ) : null}
+              <dl className="zr-live__meta">
+                {book.genre ? (
+                  <div>
+                    <dt>Genre</dt>
+                    <dd>{book.genre}</dd>
+                  </div>
+                ) : null}
+                {book.publisher ? (
+                  <div>
+                    <dt>Publisher</dt>
+                    <dd>{book.publisher}</dd>
+                  </div>
+                ) : null}
+                <div className={book.pages == null ? "is-guess" : undefined}>
+                  <dt>Pages</dt>
+                  <dd>{book.pages != null ? book.pages : "? – guess!"}</dd>
+                </div>
+              </dl>
+              {book.pages == null ? <div className="zr-live__studioAsk">How many pages? Drop your guess in the chat!</div> : null}
+            </div>
+          </section>
+        )
+      ) : !book ? (
         stock ? (
           mystery
         ) : (
@@ -440,6 +497,10 @@ const CSS = `
   .zr-live__book { flex-direction: column; justify-content: center; text-align: center; }
   .zr-live__meta { justify-content: center; }
 }
+.zr-live__develop { width: 40vmin; aspect-ratio: 2 / 3; border-radius: 1.5vmin; display: flex; align-items: center; justify-content: center;
+  text-align: center; padding: 3vmin; font-size: 3.4vmin; color: var(--muted); background: var(--card); animation: zrLiveDev 1.4s ease-in-out infinite alternate; }
+@keyframes zrLiveDev { from { opacity: .45; } to { opacity: 1; } }
+.zr-live__studioAsk { margin-top: 3vmin; font-size: 3.6vmin; color: var(--accent); font-weight: 800; }
 .zr-live__coverWrap { position: relative; flex: 0 1 auto; min-height: 0; height: 88%; max-width: 50%; display: flex; align-items: center; justify-content: center; }
 @media (orientation: portrait) { .zr-live__coverWrap { height: 58%; max-width: 100%; } }
 .zr-live__cover {
