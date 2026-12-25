@@ -75,6 +75,16 @@ function authorLine(b) {
 }
 // Sprach-Kennzeichen: "Original language: EN" bzw. "Translated from EN" (Ausgabe in anderer Sprache)
 // Englischer Titel (offizielle Ausgabe, unsere Übersetzung oder englisches Original); sonst Original
+function roulQuestion(kind) {
+  return kind === "year"
+    ? "When was this copy printed?"
+    : kind === "new"
+    ? "What did it cost new in the store?"
+    : kind === "used"
+    ? "What do people ask for it online, used?"
+    : "What did it cost at the flea market?";
+}
+
 function englishTitle(b) {
   return b?.titleEn || b?.title || "";
 }
@@ -281,15 +291,7 @@ export default function LivePage() {
   // Roulette-Bühne (Kiste, Bestand, Photo Studio): das Buch liegt unter der Kamera, hier die Scheibe
   const stage = roul && book ? (
         <section key={book.id} className="zr-live__stage">
-          <div className="zr-live__ask">
-            {roul.kind === "year"
-              ? "When was this copy printed?"
-              : roul.kind === "new"
-              ? "What did it cost new in the store?"
-              : roul.kind === "used"
-              ? "What do people ask for it online, used?"
-              : "What did it cost at the flea market?"}
-          </div>
+          <div className="zr-live__ask">{roulQuestion(roul.kind)}</div>
           <div className="zr-live__wheel">
             <PriceRoulette
               key={roul.at}
@@ -347,17 +349,31 @@ export default function LivePage() {
       {studio ? (
         // Photo Studio: frisch fotografiertes Cover, automatisch zugeschnitten; Seitenzahl raten,
         // danach Preis/Jahr verdeckt eingegeben -> Roulette
-        roul && book ? (
-          stage
-        ) : !book ? (
+        !book ? (
           <section className="zr-live__idle">
             <div className="zr-live__idleQ">📸 Photo Studio</div>
             <div className="zr-live__idleHint">Next cover coming up – watch the camera!</div>
           </section>
         ) : (
-          <section key={book.id} className={`zr-live__book${fresh ? " is-fresh" : ""}`}>
+          // Ist das Cover geprüft, braucht es keinen Platz mehr: das Rad dreht an seiner Stelle,
+          // die Buchinfos bleiben rechts stehen.
+          <section key={book.id} className={`zr-live__book${fresh ? " is-fresh" : ""}${roul ? " is-roul" : ""}`}>
             <div className="zr-live__coverWrap">
-              {book.cover ? (
+              {roul ? (
+                <div className="zr-live__wheelSlot">
+                  <PriceRoulette
+                    key={roul.at}
+                    kind={roul.kind}
+                    segs={roul.segs}
+                    target={roul.target}
+                    dur={roul.dur}
+                    jitter={roul.jitter}
+                    spinKey={roul.at}
+                    skip={roulSkip}
+                    compare={roul.compare || null}
+                  />
+                </div>
+              ) : book.cover ? (
                 <img className="zr-live__cover" src={book.cover} alt="" />
               ) : (
                 <div className="zr-live__develop">Developing the photo …</div>
@@ -388,7 +404,16 @@ export default function LivePage() {
                   <dd>{book.pages != null ? book.pages : "? – guess!"}</dd>
                 </div>
               </dl>
-              {book.pages == null ? <div className="zr-live__studioAsk">How many pages? Drop your guess in the chat!</div> : null}
+              {roul ? (
+                <div className="zr-live__studioAsk">{roulQuestion(roul.kind)}</div>
+              ) : book.pages == null ? (
+                <div className="zr-live__studioAsk">How many pages? Drop your guess in the chat!</div>
+              ) : null}
+              {roul && roul.kind === "year" && yearShown && book.year && String(book.year) !== String(printed) ? (
+                <div className="zr-live__first">
+                  First published: <b>{book.year}</b>
+                </div>
+              ) : null}
             </div>
           </section>
         )
@@ -520,6 +545,10 @@ const CSS = `
 .zr-live__develop { width: 40vmin; aspect-ratio: 2 / 3; border-radius: 1.5vmin; display: flex; align-items: center; justify-content: center;
   text-align: center; padding: 3vmin; font-size: 3.4vmin; color: var(--muted); background: var(--card); animation: zrLiveDev 1.4s ease-in-out infinite alternate; }
 @keyframes zrLiveDev { from { opacity: .45; } to { opacity: 1; } }
+.zr-live__wheelSlot .zr-roul__box { width: min(58vmin, 520px); }
+.zr-live__wheelSlot .zr-roul__status { font-size: 4.6vmin; }
+.zr-live__wheelSlot .zr-roul__cmp b { font-size: 3.8vmin; }
+.zr-live__wheelSlot .zr-roul__cmp > div { min-width: 13vmin; padding: 1vmin 1.4vmin; }
 .zr-live__studioAsk { margin-top: 3vmin; font-size: 3.6vmin; color: var(--accent); font-weight: 800; }
 .zr-live__coverWrap { position: relative; flex: 0 1 auto; min-height: 0; height: 88%; max-width: 50%; display: flex; align-items: center; justify-content: center; }
 @media (orientation: portrait) { .zr-live__coverWrap { height: 58%; max-width: 100%; } }
