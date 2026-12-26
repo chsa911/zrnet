@@ -31,7 +31,7 @@
 //        PATCH /api/books/:id                     { reading_status: "abandoned" } (wie der Abandoned-Knopf)
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { apiUrl } from "../api/apiRoot";
-import { getBook, registerExistingBook, updateBook } from "../api/books";
+import { getBook, registerExistingBook, saveTitleTranslations, updateBook } from "../api/books";
 import { previewBarcode } from "../api/barcodes";
 import CoverCropEditor from "../components/CoverCropEditor";
 import LiveNavRow from "../components/LiveNavRow";
@@ -350,7 +350,7 @@ export default function LiveControlPage() {
         setFin({
           last_word_p75: b?.last_word_p75 || "",
           last_word: b?.last_word || "",
-          page_num_pos: String(b?.page_num_pos || "").toLowerCase(),
+          page_num_pos: String(b?.page_num_pos || "").toLowerCase() || "ur",
           saved: Boolean(b?.last_word && b?.page_num_pos),
         });
       })
@@ -371,6 +371,61 @@ export default function LiveControlPage() {
       setFin((f) => ({ ...f, saved: true }));
       setFinMsg("✔ Gespeichert");
     });
+  // Englischen Titel (was die Zuschauer sehen) korrigieren – gespeichert als eigene Übersetzung,
+  // die automatische DeepL-Übersetzung überschreibt sie danach nicht mehr.
+  const [enEdit, setEnEdit] = useState(null); // { id, value } während der Bearbeitung
+  const [enMsg, setEnMsg] = useState("");
+  useEffect(() => {
+    setEnEdit(null);
+    setEnMsg("");
+  }, [book?.id]);
+  const saveEn = () =>
+    run(async () => {
+      const title = String(enEdit?.value || "").trim();
+      if (!title) throw new Error("Englischer Titel ist leer.");
+      await saveTitleTranslations(enEdit.id, { translations: { en: { title, kind: "free", note: "live" } } });
+      setEnEdit(null);
+      setEnMsg("✔ Englischer Titel gespeichert");
+      await refresh();
+    });
+  const enBlock = book ? (
+    <div className="zr-lc__en">
+      <div className="zr-lc__label">🇬🇧 English title (sehen die Zuschauer)</div>
+      {enEdit && enEdit.id === book.id ? (
+        <>
+          <input
+            className="zr-lc__enInput"
+            value={enEdit.value}
+            autoFocus
+            onChange={(e) => setEnEdit({ id: book.id, value: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") saveEn();
+              if (e.key === "Escape") setEnEdit(null);
+            }}
+          />
+          <div className="zr-lc__row">
+            <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={saveEn} disabled={busy}>
+              Speichern
+            </button>
+            <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setEnEdit(null)} disabled={busy}>
+              Abbrechen
+            </button>
+          </div>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="zr-lc__enShow"
+          title="Antippen zum Korrigieren"
+          onClick={() => setEnEdit({ id: book.id, value: book.titleEn || book.title || "" })}
+        >
+          {book.titleEn || book.title || "—"} <span>✎</span>
+        </button>
+      )}
+      {enMsg ? <div className="zr-lc__hint">{enMsg}</div> : null}
+    </div>
+  ) : null;
+
   const finBlock =
     finId && fin ? (
       <div className="zr-lc__fin">
@@ -830,6 +885,7 @@ export default function LiveControlPage() {
                   Nächstes Foto
                 </button>
               </div>
+              {enBlock}
               {sd ? (
                 <details className="zr-lc__mod">
                   <summary className="zr-lc__label">✏️ Daten prüfen / ergänzen</summary>
@@ -1024,7 +1080,7 @@ export default function LiveControlPage() {
               <div className="zr-lc__pages">{book.pages ?? "?"} Seiten</div>
               <div className="zr-lc__title">{book.title || "Ohne Titel"}</div>
               <div className="zr-lc__author">{book.author || "—"}</div>
-              {book.titleEn ? <div className="zr-lc__meta">EN: {book.titleEn}</div> : null}
+              {enBlock}
               {stock && book.barcode ? <div className="zr-lc__meta">Barcode {book.barcode}</div> : null}
               <div className="zr-lc__meta">
                 {[
@@ -1335,6 +1391,10 @@ const CSS = `
 .zr-lc__code b { font-size: 30px; letter-spacing: .04em; margin-left: 6px; }
 .zr-lc__code small { display: block; opacity: .85; }
 .zr-lc__fin { background: #eaf6ee; border: 2px solid #1f8a4c; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+.zr-lc__en { margin: 8px 0; }
+.zr-lc__enShow { display: block; width: 100%; text-align: left; font: inherit; font-weight: 700; font-size: 17px; padding: 10px 12px; border-radius: 10px; border: 1px dashed #888; background: #fff; cursor: pointer; }
+.zr-lc__enShow span { opacity: .6; font-weight: 400; margin-left: 6px; }
+.zr-lc__enInput { width: 100%; box-sizing: border-box; font: inherit; font-size: 17px; padding: 10px 12px; border-radius: 10px; border: 2px solid #2b6cb0; margin-bottom: 6px; }
 .zr-lc__fin select { font: inherit; padding: 8px; border-radius: 8px; border: 1px solid #bbb; }
 .zr-lc__btn--fire { background: #e9b949; color: #17161b; flex: 1 1 160px; align-self: end; }
 .zr-lc__empty { color: #666; padding: 30px 0; text-align: center; }
