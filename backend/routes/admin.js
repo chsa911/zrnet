@@ -979,10 +979,11 @@
         //         die Zuschauer sehen erst nur das Seitenbündel, dann wird das Cover aufgedeckt.
         //         "studio" = Photo Studio: das neueste Handy-Upload seit studioSince erscheint
         //         sofort zugeschnitten, Seitenzahl wird per Knopf aufgedeckt.
-        mode: "new",
+        // Nach Neustart/Deploy direkt im Photo Studio; Uploads ab Serverstart zählen
+        mode: "studio",
         stockBookId: null,
         stockRevealed: false,
-        studioSince: null, // ms; Uploads ab hier zählen im Photo Studio
+        studioSince: Date.now(), // ms; Uploads ab hier zählen im Photo Studio
         studioPagesBookId: null, // Seitenzahl dieses Buchs ist aufgedeckt
         prophecy: null, // "Will I read it?" – Zuschauer sagen voraus: { bookId, dur, at }
         coverFix: null, // Cover-Werkstatt im Live: { bookId, phase: "working"|"done", before, after, at }
