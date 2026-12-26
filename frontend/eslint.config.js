@@ -5,15 +5,11 @@ import reactRefresh from 'eslint-plugin-react-refresh';
 import globals from 'globals';
 
 export default [
+  // Gilt nur als eigener Eintrag für alle Regeln: gebaute und fremde Dateien nicht prüfen
+  { ignores: ['node_modules/**', 'dist/**', 'build/**', 'public/**'] },
   js.configs.recommended,
   {
     files: ['**/*.{js,jsx}'],
-    ignores: [
-      'node_modules/**',
-      'dist/**',
-      'build/**',
-      'public/**',
-    ],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'module',
