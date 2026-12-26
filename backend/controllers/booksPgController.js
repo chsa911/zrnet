@@ -927,6 +927,11 @@ action_time_year: row.action_time_year ?? null,
     return { first: parts.slice(0, -1).join(" "), last: parts[parts.length - 1] };
   }
 
+  // Vergleichsform eines Autorennamens: ohne Groß/Klein, Akzente, Satz- und Leerzeichen
+  function authorNameKey(v) {
+    return String(v ?? "").normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  }
+
   function normalizeUuid(v) {
     const s = String(v || "").trim();
     return UUID_RE.test(s) ? s : null;
@@ -1082,8 +1087,13 @@ action_time_year: row.action_time_year ?? null,
     const last = normalizeStr(lastName);
     const guessed = splitNameDisplay(disp);
 
-    const effFirst = first ?? guessed.first;
-    const effLast = last ?? guessed.last;
+    // Der angezeigte Name (vom Cover) hat Vorrang. Vor-/Nachname, die nicht dazu
+    // passen (z. B. Rest aus dem ISBN-Lookup), werden verworfen – sonst würde unten
+    // über den alten Namen der falsche Autor gefunden.
+    const partFits = (part) => !part || !disp || authorNameKey(disp).includes(authorNameKey(part));
+    const partsFit = partFits(first) && partFits(last);
+    const effFirst = (partsFit ? first : null) ?? guessed.first;
+    const effLast = (partsFit ? last : null) ?? guessed.last;
     const effDisplay = disp || computeAuthorDisplay(effFirst, effLast);
     const effAbbr = normalizeStr(abbreviation);
 
@@ -1099,15 +1109,18 @@ action_time_year: row.action_time_year ?? null,
     const baseCols = `id, name, name_display, first_name, last_name,
                       published_titles, number_of_millionsellers, male_female, author_nationality, place_of_birth`;
 
+    // Ergänzt nur LEERE Namensfelder. Eine Autoren-Zeile gehört zu allen Büchern des
+    // Autors und wird beim Speichern eines einzelnen Buchs nie umbenannt; das geht
+    // nur auf der Autorenseite im Admin-Bereich.
     const mergeAuthor = async (row) => {
       if (!row?.id) return null;
       const { rows } = await db.query(
         `
         UPDATE public.authors
         SET
-          name_display = COALESCE($2, name_display),
-          first_name = COALESCE($3, first_name),
-          last_name = COALESCE($4, last_name),
+          name_display = COALESCE(NULLIF(btrim(name_display), ''), $2),
+          first_name = COALESCE(NULLIF(btrim(first_name), ''), CASE WHEN NULLIF(btrim(last_name), '') IS NULL THEN $3 END),
+          last_name = COALESCE(NULLIF(btrim(last_name), ''), $4),
           published_titles = COALESCE($5, published_titles),
 number_of_millionsellers = COALESCE($6, number_of_millionsellers),
 male_female = COALESCE($7, male_female),
@@ -1142,7 +1155,11 @@ place_of_birth = COALESCE($9, place_of_birth)
 
     if (authorUuid) {
       const row = await fetchById(authorUuid);
-      if (row) return mergeAuthor(row);
+      // Anderer Name als bei diesem Autor -> das Buch hat einen anderen Autor:
+      // unten nach Namen suchen bzw. neu anlegen, statt den Autor umzubenennen.
+      const rowName = normalizeStr(row?.name_display) || computeAuthorDisplay(row?.first_name, row?.last_name);
+      const renamed = !!disp && !!rowName && authorNameKey(disp) !== authorNameKey(rowName);
+      if (row && !renamed) return mergeAuthor(row);
     }
 
     

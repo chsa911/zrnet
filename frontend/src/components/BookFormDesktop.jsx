@@ -1083,6 +1083,12 @@ export default function BookFormDesktop({
   function setField(key, val) {
     setV((prev) => {
       const next = { ...prev, [key]: val };
+      if (key === "name_display") {
+        // Name vom Cover getippt: Vor-/Nachname des bisherigen Autors (z. B. aus dem
+        // ISBN-Lookup) nicht mitschicken, das Backend leitet sie aus dem Namen ab
+        next.author_lastname = "";
+        next.author_firstname = "";
+      }
       if (!isEdit) {
         if (["author_lastname", "author_firstname", "name_display"].includes(key)) {
           next.author_id = "";
@@ -1385,6 +1391,8 @@ if (!isEdit && (pages == null || pages < 0)) {
       if (nextPublisherId) payload.publisher_id = nextPublisherId;
     } else {
       if (nextAuthorId !== prevAuthorId) payload.author_id = nextAuthorId;
+      // anderer Name = anderer Autor für dieses Buch, nie den gemeinsamen Autor umbenennen
+      else if (payload.name_display) payload.reassign_author = true;
       if (nextPublisherId !== prevPublisherId) payload.publisher_id = nextPublisherId;
     }
 

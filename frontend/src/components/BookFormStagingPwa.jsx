@@ -566,7 +566,17 @@ export default function BookFormStagingPwa({
   }, [scannerOpen]);
 
   function setField(key, value) {
-    setV((prev) => ({ ...prev, [key]: value }));
+    setV((prev) => {
+      const next = { ...prev, [key]: value };
+      // Name vom Cover getippt: Reste aus dem ISBN-Lookup nicht mitschicken
+      if (key === "name_display") {
+        next.author_firstname = "";
+        next.author_lastname = "";
+      } else if (key === "author_firstname" || key === "author_lastname") {
+        next.name_display = [next.author_firstname, next.author_lastname].map((x) => String(x || "").trim()).filter(Boolean).join(" ");
+      }
+      return next;
+    });
   }
 
   async function fillFromLookup(isbn) {
