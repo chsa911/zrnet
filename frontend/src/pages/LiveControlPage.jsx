@@ -831,7 +831,7 @@ export default function LiveControlPage() {
           <small>{lastKeep.title}</small>
         </div>
       ) : null}
-      {finBlock}
+      {book ? null : finBlock}
       <div className="zr-lc__head">
         <span>Live-Steuerung</span>
         <button type="button" className="zr-lc__ghost" onClick={refresh} disabled={busy}>
@@ -1010,6 +1010,7 @@ export default function LiveControlPage() {
               {prophecyBlock}
 
               {keepBlock}
+              {finBlock}
               {trashBlock}
 
               {moderation.length ? (
@@ -1256,7 +1257,10 @@ export default function LiveControlPage() {
                 ✔ Bleibt im Lesestapel
               </button>
             ) : (
-            keepBlock
+              <>
+                {keepBlock}
+                {finBlock}
+              </>
             )}
 
             {confirmTrash ? (
