@@ -36,6 +36,7 @@ import { previewBarcode } from "../api/barcodes";
 import CoverCropEditor from "../components/CoverCropEditor";
 import LiveNavRow from "../components/LiveNavRow";
 import { priceValues, yearValues } from "../utils/rouletteWheels";
+import { PAGE_NUM_POSITIONS, PAGE_NUM_POS_HELP } from "../utils/pageNumPos";
 
 const POLL_MS = 5_000;
 const MAX_RUNTIME_MS = 4 * 60 * 60_000;
@@ -333,6 +334,87 @@ export default function LiveControlPage() {
     });
   // letztes Ergebnis (Barcode zum Aufschreiben) 15 Minuten lang oben anzeigen
   const lastKeep = st?.result?.kind === "keep" && Date.now() - st.result.at < 15 * 60_000 ? st.result : null;
+
+  // Nach dem Barcode: letztes Wort S. 75, letztes Wort im Buch, Position der Seitenzahl
+  const finId = lastKeep?.bookId || null;
+  const [fin, setFin] = useState(null);
+  const [finMsg, setFinMsg] = useState("");
+  useEffect(() => {
+    setFin(null);
+    setFinMsg("");
+    if (!finId) return;
+    let alive = true;
+    getBook(finId)
+      .then((b) => {
+        if (!alive) return;
+        setFin({
+          last_word_p75: b?.last_word_p75 || "",
+          last_word: b?.last_word || "",
+          page_num_pos: String(b?.page_num_pos || "").toLowerCase(),
+          saved: Boolean(b?.last_word && b?.page_num_pos),
+        });
+      })
+      .catch((e) => alive && setFinMsg(e?.message || "Buch konnte nicht geladen werden"));
+    return () => {
+      alive = false;
+    };
+  }, [finId]);
+  const saveFin = () =>
+    run(async () => {
+      setFinMsg("");
+      const payload = {
+        last_word_p75: String(fin.last_word_p75 || "").trim() || null,
+        last_word: String(fin.last_word || "").trim() || null,
+        page_num_pos: String(fin.page_num_pos || "").trim() || null,
+      };
+      await updateBook(finId, payload);
+      setFin((f) => ({ ...f, saved: true }));
+      setFinMsg("✔ Gespeichert");
+    });
+  const finBlock =
+    finId && fin ? (
+      <div className="zr-lc__fin">
+        <div className="zr-lc__label">📖 Nach dem Barcode: {lastKeep.title}</div>
+        <div className="zr-lc__row">
+          <label className="zr-lc__field">
+            Letztes Wort S. 75
+            <input
+              value={fin.last_word_p75}
+              placeholder="leer, wenn keine S. 75"
+              onChange={(e) => setFin((f) => ({ ...f, last_word_p75: e.target.value, saved: false }))}
+            />
+          </label>
+          <label className="zr-lc__field">
+            Letztes Wort im Buch
+            <input
+              value={fin.last_word}
+              placeholder="00 = kein Text"
+              onChange={(e) => setFin((f) => ({ ...f, last_word: e.target.value, saved: false }))}
+            />
+          </label>
+          <label className="zr-lc__field" title={PAGE_NUM_POS_HELP}>
+            Position Seitenzahl
+            <select
+              value={fin.page_num_pos}
+              onChange={(e) => setFin((f) => ({ ...f, page_num_pos: e.target.value, saved: false }))}
+            >
+              <option value="">– wählen –</option>
+              {PAGE_NUM_POSITIONS.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.value} – {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={saveFin} disabled={busy}>
+          {fin.saved ? "✔ Gespeichert – erneut speichern" : "Speichern"}
+        </button>
+        {finMsg ? <div className="zr-lc__hint">{finMsg}</div> : null}
+      </div>
+    ) : finMsg ? (
+      <div className="zr-lc__err">{finMsg}</div>
+    ) : null;
 
   const later = () => run(async () => setSt(await api("/admin/live/later", { method: "POST", body: { bookId: book.id } })));
   // Tryout-Modus: neue Bücher (Kiste) oder Bestand (Seitenbündel per Barcode)
@@ -694,6 +776,7 @@ export default function LiveControlPage() {
           <small>{lastKeep.title}</small>
         </div>
       ) : null}
+      {finBlock}
       <div className="zr-lc__head">
         <span>Live-Steuerung</span>
         <button type="button" className="zr-lc__ghost" onClick={refresh} disabled={busy}>
@@ -1251,6 +1334,8 @@ const CSS = `
 .zr-lc__code { position: sticky; top: 0; z-index: 3; background: #1f8a4c; color: #fff; padding: 10px 14px; border-radius: 12px; margin-bottom: 10px; font-size: 16px; }
 .zr-lc__code b { font-size: 30px; letter-spacing: .04em; margin-left: 6px; }
 .zr-lc__code small { display: block; opacity: .85; }
+.zr-lc__fin { background: #eaf6ee; border: 2px solid #1f8a4c; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+.zr-lc__fin select { font: inherit; padding: 8px; border-radius: 8px; border: 1px solid #bbb; }
 .zr-lc__btn--fire { background: #e9b949; color: #17161b; flex: 1 1 160px; align-self: end; }
 .zr-lc__empty { color: #666; padding: 30px 0; text-align: center; }
 .zr-lc__settings { margin-top: 22px; color: #555; }
