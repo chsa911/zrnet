@@ -986,6 +986,7 @@
         studioSince: Date.now(), // ms; Uploads ab hier zählen im Photo Studio
         studioPagesBookId: null, // Seitenzahl dieses Buchs ist aufgedeckt
         prophecy: null, // "Will I read it?" – Zuschauer sagen voraus: { bookId, dur, at }
+        ai: null, // KI-Prognose: { bookId, revealed, at, data } – data geht erst nach dem Aufdecken raus
         coverFix: null, // Cover-Werkstatt im Live: { bookId, phase: "working"|"done", before, after, at }
         at: 0,
       };
@@ -1005,6 +1006,16 @@
         studioSince: liveState.studioSince,
         studioPagesBookId: liveState.studioPagesBookId,
         prophecy: liveState.prophecy,
+        // KI-Prognose: verdeckt nur "liegt bereit", Zahl und Gründe erst nach dem Aufdecken
+        ai: liveState.ai
+          ? {
+              bookId: liveState.ai.bookId,
+              ready: !!liveState.ai.data,
+              revealed: !!liveState.ai.revealed,
+              at: liveState.ai.at,
+              data: liveState.ai.revealed ? liveState.ai.data : null,
+            }
+          : null,
         coverFix: liveState.coverFix,
         at: liveState.at,
       });
@@ -1118,7 +1129,7 @@
       // POST /api/admin/live/prophecy  { bookId, dur }  – "Will I read it?" Zuschauer tippen Lesen/Müll
       //      /api/admin/live/prophecy  { stop: true }
       // Bleibt stehen, bis die Entscheidung (Behalten/Müll) fällt oder gestoppt wird.
-      router.post("/live/prophecy", (req, res) => {
+      router.post("/live/prophecy", async (req, res) => {
         if (req.body?.stop === true) {
           liveState.prophecy = null;
         } else {
@@ -1127,6 +1138,44 @@
           const dur = Math.min(60, Math.max(5, Number(req.body?.dur) || 20));
           liveState.prophecy = { bookId, dur, at: Date.now() };
           liveState.roulette = null;
+          // Mit der Abstimmung legt sich auch die KI fest – verdeckt, auch für die Steuerung
+          if (liveState.ai?.bookId !== bookId) await prepareAi(req, bookId);
+        }
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      async function prepareAi(req, bookId) {
+        const pool = req.app.get("pgPool");
+        liveState.ai = { bookId, revealed: false, at: Date.now(), data: null };
+        if (!pool) return;
+        try {
+          const data = await require("../services/readPredict").getOrFreeze(pool, bookId);
+          if (liveState.ai?.bookId === bookId) liveState.ai.data = data || null;
+        } catch (e) {
+          console.error("[live] ai prediction failed", bookId, e?.message || e);
+        }
+      }
+
+      // POST /api/admin/live/ai  { bookId }  – KI-Prognose verdeckt festlegen (eingefroren je Buch)
+      //      /api/admin/live/ai  { reveal: true } – aufdecken (erst dann sehen Steuerung und Zuschauer sie)
+      //      /api/admin/live/ai  { stop: true }   – ausblenden
+      router.post("/live/ai", async (req, res) => {
+        const b = req.body || {};
+        if (b.stop === true) {
+          liveState.ai = null;
+        } else if (b.reveal === true) {
+          if (!liveState.ai?.data) return res.status(409).json({ error: "ai_not_ready", message: "Keine KI-Prognose bereit." });
+          liveState.ai.revealed = true;
+          liveState.ai.at = Date.now();
+        } else {
+          const bookId = String(b.bookId || "").trim().toLowerCase();
+          if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
+          await prepareAi(req, bookId);
+          if (!liveState.ai?.data) {
+            liveState.at = Date.now();
+            return res.status(500).json({ error: "ai_failed", message: "KI-Prognose konnte nicht berechnet werden." });
+          }
         }
         liveState.at = Date.now();
         return res.json(publicState());
@@ -1345,6 +1394,7 @@
         liveState.studioSince = Date.now();
         liveState.studioPagesBookId = null;
         liveState.prophecy = null;
+        liveState.ai = null;
         liveState.result = null;
         liveState.coverFix = null;
         liveState.at = Date.now();

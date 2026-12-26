@@ -228,6 +228,9 @@ export default function LivePage() {
       : null;
   // "Will I read it?" – Vorhersage der Zuschauer, bis die Entscheidung fällt
   const prophecy = book && live?.prophecy?.bookId === book.id && !result ? live.prophecy : null;
+  // KI-Prognose: verdeckt nur "locked in", nach dem Aufdecken Zahl und Gründe
+  const ai = book && live?.ai?.bookId === book.id ? live.ai : null;
+  const aiShown = ai && ai.revealed && ai.data && !result ? ai.data : null;
   // Cover-Werkstatt im Live: "Restoring the cover …", danach 7 s Vorher -> Nachher
   const cf = live?.coverFix && book && live.coverFix.bookId === book.id ? live.coverFix : null;
   const now = useTick(!!reading || !!result || !!cf || !!prophecy);
@@ -470,7 +473,24 @@ export default function LivePage() {
         </aside>
       ) : null}
 
-      {prophecy ? (
+      {aiShown ? (
+        <aside key={`ai-${ai.at}`} className="zr-live__reading zr-live__ai">
+          <span className="zr-live__readHead">🤖 AI says</span>
+          <span className={`zr-live__aiVerdict is-${aiShown.verdict === "READ IT" ? "read" : "trash"}`}>
+            {aiShown.verdict === "READ IT" ? "📖" : "🗑️"} {aiShown.percent} % {aiShown.verdict}
+          </span>
+          <span className="zr-live__aiConf">
+            {aiShown.confidence === "coin flip" ? "it's a coin flip!" : aiShown.confidence}
+          </span>
+          {(aiShown.reasons || []).length ? (
+            <ul className="zr-live__aiWhy">
+              {aiShown.reasons.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          ) : null}
+        </aside>
+      ) : prophecy ? (
         <aside key={prophecy.at} className="zr-live__reading zr-live__prophecy">
           <span className="zr-live__readHead">🔮 Will I read it?</span>
           {prophecy.at + prophecy.dur * 1000 > now ? (
@@ -481,6 +501,7 @@ export default function LivePage() {
             <span className="zr-live__clock">Closed</span>
           )}
           <span className="zr-live__vote">Predict in the chat: 📖 READ IT or 🗑️ TRASH IT</span>
+          {ai && !ai.revealed ? <span className="zr-live__aiLock">🤖 The AI has locked in its prediction 🔒</span> : null}
         </aside>
       ) : null}
 
@@ -495,6 +516,12 @@ export default function LivePage() {
             {result.prophecy ? (
               <div className="zr-live__resProph">
                 {result.kind === "trash" ? "🔮 Who predicted TRASH IT?" : "🔮 Who predicted READ IT?"}
+              </div>
+            ) : null}
+            {ai && ai.data && result.bookId === ai.bookId && result.kind !== "stay" ? (
+              <div className="zr-live__resAi">
+                🤖 AI said {ai.data.verdict} ({ai.data.percent} %) –{" "}
+                {(ai.data.verdict === "READ IT") === (result.kind === "keep") ? "right ✔" : "wrong ✘"}
               </div>
             ) : null}
             <div className="zr-live__resTitle">{result.titleEn || result.title || ""}</div>
@@ -664,6 +691,12 @@ const CSS = `
 .zr-live__clock { font-size: 6.4vmin; font-weight: 900; font-variant-numeric: tabular-nums; background: rgba(0,0,0,.25); padding: .2vmin 2vmin; border-radius: 1.6vmin; }
 .zr-live__clock.is-end { background: #e9b949; color: #17161b; animation: zrLivePulse 1s ease-in-out infinite; }
 .zr-live__prophecy { background: #5b3fa8; }
+.zr-live__ai { background: #1d6b5c; }
+.zr-live__aiVerdict { font-size: 6vmin; font-weight: 900; background: rgba(0,0,0,.25); padding: .2vmin 2vmin; border-radius: 1.6vmin; }
+.zr-live__aiConf { font-size: 3.4vmin; font-weight: 700; opacity: .9; }
+.zr-live__aiWhy { flex-basis: 100%; margin: .6vmin 0 0; padding: 0 0 0 4vmin; font-size: 3.2vmin; font-weight: 600; line-height: 1.35; }
+.zr-live__aiLock { flex-basis: 100%; text-align: center; font-size: 3vmin; font-weight: 700; opacity: .85; }
+.zr-live__resAi { margin-top: 1vmin; font-size: 3.2vmin; font-weight: 800; color: #8fe3cf; }
 .zr-live__resProph { margin-top: 1.4vmin; font-size: 3.6vmin; font-weight: 800; color: #e9b949; }
 .zr-live__vote { flex-basis: 100%; text-align: center; font-size: 3.4vmin; font-weight: 700; }
 .zr-live__result {

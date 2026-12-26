@@ -597,6 +597,48 @@ export default function LiveControlPage() {
   const startProphecy = () =>
     run(async () => setSt(await api("/admin/live/prophecy", { method: "POST", body: { bookId: book.id, dur: pDur } })));
   const stopProphecy = () => run(async () => setSt(await api("/admin/live/prophecy", { method: "POST", body: { stop: true } })));
+  // KI-Prognose: verdeckt festlegen, dann aufdecken – vorher sieht auch die Steuerung nichts
+  const aiOn = !!(book && st?.ai && st.ai.bookId === book.id);
+  const aiData = aiOn ? st.ai.data : null;
+  const prepareAi = () => run(async () => setSt(await api("/admin/live/ai", { method: "POST", body: { bookId: book.id } })));
+  const revealAi = () => run(async () => setSt(await api("/admin/live/ai", { method: "POST", body: { reveal: true } })));
+  const hideAi = () => run(async () => setSt(await api("/admin/live/ai", { method: "POST", body: { stop: true } })));
+  const aiBlock = book ? (
+    <div className="zr-lc__ai">
+      <div className="zr-lc__label">🤖 KI-Prognose</div>
+      {!aiOn ? (
+        <>
+          <div className="zr-lc__hint">Startet automatisch mit der Prophezeiung. Bleibt verdeckt – auch für dich.</div>
+          <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={prepareAi} disabled={busy}>
+            🤖 Verdeckt festlegen
+          </button>
+        </>
+      ) : !st.ai.revealed ? (
+        <>
+          <div className="zr-lc__hint">
+            {st.ai.ready ? "Prognose liegt bereit 🔒 – erst aufdecken, wenn der Chat getippt hat." : "Prognose wird berechnet …"}
+          </div>
+          <button type="button" className="zr-lc__btn zr-lc__btn--read" onClick={revealAi} disabled={busy || !st.ai.ready}>
+            🤖 Aufdecken
+          </button>
+        </>
+      ) : aiData ? (
+        <>
+          <div className="zr-lc__aiVerdict">
+            {aiData.verdict === "READ IT" ? "📖" : "🗑️"} {aiData.percent} % {aiData.verdict} · {aiData.confidence}
+          </div>
+          <ul className="zr-lc__aiWhy">
+            {(aiData.reasons || []).map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+          <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={hideAi} disabled={busy}>
+            Ausblenden
+          </button>
+        </>
+      ) : null}
+    </div>
+  ) : null;
   const prophecyBlock = book ? (
     <div className="zr-lc__mod">
       <div className="zr-lc__label">🔮 Prophezeiung: „Will I read it?“</div>
@@ -618,6 +660,7 @@ export default function LiveControlPage() {
           </button>
         ) : null}
       </div>
+      {aiBlock}
     </div>
   ) : null;
   // Müll: abandoned (Kiste und Photo Studio)
@@ -1394,6 +1437,9 @@ const CSS = `
 .zr-lc__code { position: sticky; top: 0; z-index: 3; background: #1f8a4c; color: #fff; padding: 10px 14px; border-radius: 12px; margin-bottom: 10px; font-size: 16px; }
 .zr-lc__code b { font-size: 30px; letter-spacing: .04em; margin-left: 6px; }
 .zr-lc__code small { display: block; opacity: .85; }
+.zr-lc__ai { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #bbb; }
+.zr-lc__aiVerdict { font-size: 20px; font-weight: 800; margin: 4px 0; }
+.zr-lc__aiWhy { margin: 4px 0 8px 18px; padding: 0; }
 .zr-lc__fin { background: #eaf6ee; border: 2px solid #1f8a4c; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
 .zr-lc__en { margin: 8px 0; }
 .zr-lc__enShow { display: block; width: 100%; text-align: left; font: inherit; font-weight: 700; font-size: 17px; padding: 10px 12px; border-radius: 10px; border: 1px dashed #888; background: #fff; cursor: pointer; }
