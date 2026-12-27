@@ -2,13 +2,15 @@
 //
 // Prüft Bücher gegen die Deutsche Nationalbibliothek (DNB):
 //   art = 'isbn'  : Gehört die ISBN der alten Importe (bis 28.12.2025) wirklich zu dem Buch?
+//   art = 'isbn_neu' (nur mit --nur isbn_neu): richtige ISBN über Autor, Titel und Seitenzahl suchen,
+//                   für die Bücher in isbn_entfernt_20261227
 //   art = 'titel' : Wie heißt das Buch vollständig? (unvollständige Titel, Liste TITEL_IDS unten)
 //
 // Schreibt NUR in die eigene Tabelle dnb_pruefung. An books, authors usw. wird nichts geändert.
 // Kann jederzeit abgebrochen und neu gestartet werden: Fertiges wird übersprungen.
 //
 // Start auf dem Server: siehe dnb_pruefung_starten.sh
-// Optionen: --limit N (nur N Abfrage-Einheiten), --nur isbn|titel
+// Optionen: --limit N (nur N Abfrage-Einheiten), --nur isbn|titel|isbn_neu
 
 const path = require("path");
 try { require("dotenv").config({ path: path.resolve(__dirname, "../../.env"), quiet: true }); } catch {}
@@ -69,7 +71,24 @@ function satz(xml) {
     seiten: Number((alle(xml, "dc:format").join(" ").match(/(\d+)(?:,?\s*\[\d+\])?\s*S(?:eiten|\.)/) || [])[1]) || null,
     jahr: editionYear(alle(xml, "dc:date").join(" ")),
     verlag: alle(xml, "dc:publisher").find((p) => / : /.test(p)) || null,
+    isbns: isbnsAus(xml),
+    art: alle(xml, "dc:type").join("; ") || null,
   };
+}
+
+// alle ISBNs eines Satzes als ISBN-13, ohne Doppelte; ungültige fallen weg
+function isbnsAus(xml) {
+  const raus = new Set();
+  for (const m of xml.matchAll(/<dc:identifier\s[^>]*tel:ISBN[^>]*>([^<]*)</g)) {
+    const z = (m[1].trim().match(/^[0-9][0-9Xx-]{8,16}/) || [""])[0].replace(/-/g, "").toUpperCase();
+    const i = /^97[89]\d{10}$/.test(z) ? z : /^\d{9}[\dX]$/.test(z) ? isbn13aus10(z) : null;
+    if (i && isbn13aus10(i.slice(3, 12) + "0", i.slice(0, 3)) === i) raus.add(i);
+  }
+  return [...raus];
+}
+function isbn13aus10(i, vor = "978") {
+  const c = vor + i.slice(0, 9);
+  return c + ((10 - ([...c].reduce((s, z, n) => s + Number(z) * (n % 2 ? 3 : 1), 0) % 10)) % 10);
 }
 
 /* ---------------- Vergleich ---------------- */
@@ -122,6 +141,18 @@ function urteilTitel(b, r) {
   return { ergebnis: titel.size === 1 && r.treffer <= r.saetze.length ? "eindeutig" : "mehrere", stichwort: true };
 }
 
+function urteilIsbnNeu(b, r) {
+  const ausgaben = r.saetze.filter((s) => autorPasst(b.autor, s) && titelPasst(b.titel, s) && !/online|hörbuch|tonträger/i.test(s.art || ""));
+  if (!ausgaben.length) return { ergebnis: "nicht_gefunden", stichwort: null };
+  if (!b.pages) return { ergebnis: "ohne_seitenzahl", stichwort: null };
+  const gleich = ausgaben.filter((s) => s.seiten === b.pages);
+  if (!gleich.length) return { ergebnis: "seiten_passen_nicht", stichwort: null };
+  const isbns = new Set(gleich.flatMap((s) => s.isbns));
+  // Eine Ausgabe mit gleicher Seitenzahl, aber ohne ISBN, könnte ebenso gemeint sein
+  if (r.treffer > r.saetze.length || gleich.some((s) => !s.isbns.length)) return { ergebnis: isbns.size ? "mehrere_ausgaben" : "ausgabe_ohne_isbn", stichwort: null };
+  return { ergebnis: isbns.size === 1 ? "eindeutig" : "mehrere_ausgaben", stichwort: null };
+}
+
 /* ---------------- Abfragen ---------------- */
 function isbn10aus13(i) {
   if (!/^978\d{10}$/.test(i)) return null;
@@ -151,6 +182,22 @@ async function sucheTitel(b) {
   return { q, ...r };
 }
 
+async function sucheIsbnNeu(b) {
+  const haupt = String(b.titel || "").split(/\s*:\s/)[0];
+  const w = [...new Set(teile(haupt).filter((x) => !STOP.has(norm(x))))];
+  const lang = [...w].sort((x, y) => y.length - x.length);
+  const a = teile(b.autor);
+  const name = a[a.length - 1];
+  if (!w.length || !name) return { q: "", treffer: 0, saetze: [] };
+  let q, r;
+  for (const tit of w.length > 1 ? [w.slice(0, 3), lang.slice(0, 1)] : [w]) {
+    q = [`per=${name}`, ...tit.map((x) => `tit=${x}`)].join(" and ");
+    r = await abfrage(q, 100);
+    if (r.treffer) break;
+  }
+  return { q, ...r };
+}
+
 /* ---------------- Ablauf ---------------- */
 async function main() {
   const { Pool } = require("pg");
@@ -166,13 +213,20 @@ async function main() {
     treffer integer, abfrage text, titel_damals text, autor_damals text, isbn text,
     dnb jsonb, geprueft_am timestamptz not null default now(), primary key (book_id, art))`);
 
-  const felder = `b.id, b.title_display titel, coalesce(a.name_display, b.author_display) autor, coalesce(b.isbn13, b.isbn10) isbn,
+  const felder = `b.id, b.title_display titel, coalesce(a.name_display, b.author_display) autor, coalesce(b.isbn13, b.isbn10) isbn, b.pages,
     b.title_keyword k1, b.title_keyword_position p1, b.title_keyword2 k2, b.title_keyword2_position p2, b.title_keyword3 k3, b.title_keyword3_position p3`;
   const offen = (art) => `not exists (select 1 from dnb_pruefung d where d.book_id = b.id and d.art = '${art}')`;
   const mitK = (b) => ({ ...b, k: [[b.k1, b.p1], [b.k2, b.p2], [b.k3, b.p3]].filter((x) => x[0]) });
 
   const arbeit = [];
-  if (NUR !== "isbn") {
+  if (NUR === "isbn_neu") {
+    const { rows } = await pool.query(`select ${felder} from isbn_entfernt_20261227 e join books b on b.id = e.book_id
+      left join authors a on a.id = b.author_id where b.isbn13 is null and b.isbn10 is null and ${offen("isbn_neu")} order by b.id`);
+    const g = new Map();
+    for (const b of rows.map(mitK)) { const s = JSON.stringify([b.titel, b.autor]); g.set(s, [...(g.get(s) || []), b]); }
+    for (const buecher of g.values()) arbeit.push({ art: "isbn_neu", buecher });
+  }
+  if (!NUR || NUR === "titel") {
     const { rows } = await pool.query(`select ${felder} from books b left join authors a on a.id = b.author_id
       where b.id = any($1::uuid[]) and ${offen("titel")}
         and not exists (select 1 from titel_ergaenzung_20261227 t where t.book_id = b.id) order by b.id`, [TITEL_IDS]);
@@ -183,7 +237,7 @@ async function main() {
     }
     for (const buecher of g.values()) arbeit.push({ art: "titel", buecher });
   }
-  if (NUR !== "titel") {
+  if (!NUR || NUR === "isbn") {
     const { rows } = await pool.query(`select ${felder} from books b left join authors a on a.id = b.author_id
       where b.added_at::date <= '2025-12-28' and coalesce(b.isbn13, b.isbn10) is not null and ${offen("isbn")} order by b.id`);
     const g = new Map();
@@ -191,7 +245,7 @@ async function main() {
     for (const buecher of g.values()) arbeit.push({ art: "isbn", buecher });
   }
   const summe = Math.min(arbeit.length, LIMIT);
-  log(`Zu prüfen: ${summe} Abfragen (${arbeit.filter((x) => x.art === "titel").length} Titel, ${arbeit.filter((x) => x.art === "isbn").length} ISBNs sind offen)`);
+  log(`Zu prüfen: ${summe} Abfragen (${arbeit.filter((x) => x.art === "titel").length} Titel, ${arbeit.filter((x) => x.art !== "titel").length} ISBNs sind offen)`);
 
   let puffer = [], fehlerInFolge = 0, fehler = 0, n = 0;
   const zahl = {};
@@ -210,7 +264,7 @@ async function main() {
     const erstes = w.buecher[0];
     let r;
     try {
-      r = w.art === "isbn" ? await sucheIsbn(erstes.isbn) : await sucheTitel(erstes);
+      r = w.art === "isbn" ? await sucheIsbn(erstes.isbn) : w.art === "isbn_neu" ? await sucheIsbnNeu(erstes) : await sucheTitel(erstes);
       fehlerInFolge = 0;
     } catch (e) {
       if (stop) break;
@@ -220,7 +274,7 @@ async function main() {
       continue; // nicht gespeichert, wird beim nächsten Start erneut versucht
     }
     for (const b of w.buecher) {
-      const u = w.art === "isbn" ? urteilIsbn(b, r) : urteilTitel(b, r);
+      const u = w.art === "isbn" ? urteilIsbn(b, r) : w.art === "isbn_neu" ? urteilIsbnNeu(b, r) : urteilTitel(b, r);
       zahl[`${w.art}/${u.ergebnis}`] = (zahl[`${w.art}/${u.ergebnis}`] || 0) + 1;
       puffer.push({ book_id: b.id, art: w.art, ergebnis: u.ergebnis, stichwort_passt: u.stichwort, treffer: r.treffer, abfrage: r.q,
         titel_damals: b.titel, autor_damals: b.autor, isbn: b.isbn, dnb: r.saetze });
@@ -416,4 +470,4 @@ fba2b6e3-0a9a-4776-a7dd-44c70bb091e2 fd3c33ad-b39a-4d3f-a704-bb0957410533 fd9514
 `.trim().split(/\s+/);
 
 if (require.main === module) main().catch((e) => { log("Abbruch:", e.message); process.exit(1); });
-module.exports = { satz, autorPasst, titelPasst, stichwortPasst, urteilIsbn, urteilTitel, isbn10aus13, teile };
+module.exports = { satz, autorPasst, titelPasst, stichwortPasst, urteilIsbn, urteilTitel, isbn10aus13, isbnsAus, urteilIsbnNeu, sucheIsbnNeu, teile };
