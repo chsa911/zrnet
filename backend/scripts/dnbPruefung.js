@@ -4,13 +4,14 @@
 //   art = 'isbn'  : Gehört die ISBN der alten Importe (bis 28.12.2025) wirklich zu dem Buch?
 //   art = 'isbn_neu' (nur mit --nur isbn_neu): richtige ISBN über Autor, Titel und Seitenzahl suchen,
 //                   für die Bücher in isbn_entfernt_20261227
+//   art = 'isbn_alle' (nur mit --nur isbn_alle): dasselbe für alle Bücher ohne ISBN, strenger verglichen
 //   art = 'titel' : Wie heißt das Buch vollständig? (unvollständige Titel, Liste TITEL_IDS unten)
 //
 // Schreibt NUR in die eigene Tabelle dnb_pruefung. An books, authors usw. wird nichts geändert.
 // Kann jederzeit abgebrochen und neu gestartet werden: Fertiges wird übersprungen.
 //
 // Start auf dem Server: siehe dnb_pruefung_starten.sh
-// Optionen: --limit N (nur N Abfrage-Einheiten), --nur isbn|titel|isbn_neu
+// Optionen: --limit N (nur N Abfrage-Einheiten), --nur isbn|titel|isbn_neu|isbn_alle
 
 const path = require("path");
 try { require("dotenv").config({ path: path.resolve(__dirname, "../../.env"), quiet: true }); } catch {}
@@ -33,8 +34,8 @@ for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => { stop = true; });
 /* ---------------- DNB ---------------- */
 class QueryError extends Error {}
 let letzte = 0;
-async function abfrage(query, max) {
-  const url = `${BASE}?version=1.1&operation=searchRetrieve&recordSchema=oai_dc&maximumRecords=${max}&query=${encodeURIComponent(query)}`;
+async function abfrage(query, max, ab = 1) {
+  const url = `${BASE}?version=1.1&operation=searchRetrieve&recordSchema=oai_dc&maximumRecords=${max}${ab > 1 ? `&startRecord=${ab}` : ""}&query=${encodeURIComponent(query)}`;
   for (let v = 0; ; v++) {
     await sleep(Math.max(0, letzte + PAUSE_MS - Date.now()));
     letzte = Date.now();
@@ -153,6 +154,33 @@ function urteilIsbnNeu(b, r) {
   return { ergebnis: isbns.size === 1 ? "eindeutig" : "mehrere_ausgaben", stichwort: null };
 }
 
+// Für alle Bücher ohne ISBN: jedes Titelwort muss vorkommen, nicht nur die Hälfte
+function titelPasstGanz(titel, s) {
+  let w = woerter(String(titel || "").split(/\s*:\s/)[0]).filter((x) => !STOP.has(x));
+  if (!w.length) w = woerter(titel);
+  const d = woerter(`${s.titel} ${s.untertitel || ""} ${s.titel ? "" : s.roh}`);
+  const eng = d.join("");
+  return w.length > 0 && w.every((x) => d.includes(x) || (x.length >= 5 && eng.includes(x)));
+}
+// Behält nur passende gedruckte Ausgaben; r.saetze wird durch diese gekürzte Liste ersetzt.
+//   eindeutig          eine Ausgabe-ISBN mit genau dieser Seitenzahl
+//   auch_ohne_isbn     wie eindeutig, daneben gibt es eine gleich lange Ausgabe ohne ISBN (z. B. Buchclub)
+//   mehrere_ausgaben   mehrere ISBNs mit dieser Seitenzahl
+//   ohne_seitenzahl    Buch hat keine Seitenzahl, Ausgaben sind gespeichert
+function urteilIsbnAlle(b, r) {
+  const ausgaben = r.saetze.filter((s) => autorPasst(b.autor, s) && titelPasstGanz(b.titel, s) && !/online|hörbuch|tonträger/i.test(s.art || ""));
+  const dnb = ausgaben.map((s) => ({ titel: s.titel || s.roh.slice(0, 120), untertitel: s.untertitel, personen: s.personen.slice(0, 2), seiten: s.seiten, jahr: s.jahr, verlag: s.verlag, isbns: s.isbns }));
+  const u = (ergebnis) => ({ ergebnis, stichwort: null, dnb });
+  if (!ausgaben.length) return u("nicht_gefunden");
+  if (!b.pages) return u("ohne_seitenzahl");
+  const gleich = ausgaben.filter((s) => s.seiten === b.pages);
+  if (!gleich.length) return u("seiten_passen_nicht");
+  const isbns = new Set(gleich.flatMap((s) => s.isbns));
+  if (!isbns.size) return u("ausgabe_ohne_isbn");
+  if (isbns.size > 1 || r.treffer > r.saetze.length + r.leer) return u("mehrere_ausgaben");
+  return u(gleich.some((s) => !s.isbns.length) ? "auch_ohne_isbn" : "eindeutig");
+}
+
 /* ---------------- Abfragen ---------------- */
 function isbn10aus13(i) {
   if (!/^978\d{10}$/.test(i)) return null;
@@ -198,6 +226,29 @@ async function sucheIsbnNeu(b) {
   return { q, ...r };
 }
 
+async function sucheIsbnAlle(b) {
+  const haupt = String(b.titel || "").split(/\s*:\s/)[0];
+  const w = [...new Set(teile(haupt).filter((x) => !STOP.has(norm(x))))];
+  const lang = [...w].sort((x, y) => y.length - x.length);
+  const a = teile(b.autor);
+  if (!w.length || !a.length) return { q: "", treffer: 0, saetze: [], leer: 0 };
+  const versuche = [[a[a.length - 1], w.slice(0, 3)]];
+  if (w.length > 1) versuche.push([a[a.length - 1], lang.slice(0, 1)]);
+  if (a.length > 1) versuche.push([a[0], w.slice(0, 3)]);
+  let q, r;
+  for (const [name, tit] of versuche) {
+    q = [`per=${name}`, ...tit.map((x) => `tit=${x}`)].join(" and ");
+    r = await abfrage(q, 100);
+    if (r.treffer) break;
+  }
+  // Klassiker mit vielen Ausgaben: bis zu 300 Sätze lesen
+  let geholt = 100;
+  const saetze = [...r.saetze];
+  while (geholt < r.treffer && geholt < 300) { saetze.push(...(await abfrage(q, 100, geholt + 1)).saetze); geholt += 100; }
+  // leer = gelesene Sätze ohne verwertbaren Titel, damit sie nicht als ungelesen zählen
+  return { q, treffer: r.treffer, saetze, leer: Math.min(geholt, r.treffer) - saetze.length };
+}
+
 /* ---------------- Ablauf ---------------- */
 async function main() {
   const { Pool } = require("pg");
@@ -225,6 +276,15 @@ async function main() {
     const g = new Map();
     for (const b of rows.map(mitK)) { const s = JSON.stringify([b.titel, b.autor]); g.set(s, [...(g.get(s) || []), b]); }
     for (const buecher of g.values()) arbeit.push({ art: "isbn_neu", buecher });
+  }
+  if (NUR === "isbn_alle") {
+    const { rows } = await pool.query(`select ${felder} from books b left join authors a on a.id = b.author_id
+      where b.isbn13 is null and b.isbn10 is null and btrim(coalesce(b.title_display, '')) <> ''
+        and coalesce(a.name_display, b.author_display) is not null and ${offen("isbn_alle")} and ${offen("isbn_neu")}
+      order by (coalesce(b.pages, 0) = 0), b.id`);
+    const g = new Map();
+    for (const b of rows.map(mitK)) { const s = norm(b.titel) + "|" + norm(b.autor); g.set(s, [...(g.get(s) || []), b]); }
+    for (const buecher of g.values()) arbeit.push({ art: "isbn_alle", buecher });
   }
   if (!NUR || NUR === "titel") {
     const { rows } = await pool.query(`select ${felder} from books b left join authors a on a.id = b.author_id
@@ -264,7 +324,7 @@ async function main() {
     const erstes = w.buecher[0];
     let r;
     try {
-      r = w.art === "isbn" ? await sucheIsbn(erstes.isbn) : w.art === "isbn_neu" ? await sucheIsbnNeu(erstes) : await sucheTitel(erstes);
+      r = w.art === "isbn" ? await sucheIsbn(erstes.isbn) : w.art === "isbn_neu" ? await sucheIsbnNeu(erstes) : w.art === "isbn_alle" ? await sucheIsbnAlle(erstes) : await sucheTitel(erstes);
       fehlerInFolge = 0;
     } catch (e) {
       if (stop) break;
@@ -274,10 +334,10 @@ async function main() {
       continue; // nicht gespeichert, wird beim nächsten Start erneut versucht
     }
     for (const b of w.buecher) {
-      const u = w.art === "isbn" ? urteilIsbn(b, r) : w.art === "isbn_neu" ? urteilIsbnNeu(b, r) : urteilTitel(b, r);
+      const u = w.art === "isbn" ? urteilIsbn(b, r) : w.art === "isbn_neu" ? urteilIsbnNeu(b, r) : w.art === "isbn_alle" ? urteilIsbnAlle(b, r) : urteilTitel(b, r);
       zahl[`${w.art}/${u.ergebnis}`] = (zahl[`${w.art}/${u.ergebnis}`] || 0) + 1;
       puffer.push({ book_id: b.id, art: w.art, ergebnis: u.ergebnis, stichwort_passt: u.stichwort, treffer: r.treffer, abfrage: r.q,
-        titel_damals: b.titel, autor_damals: b.autor, isbn: b.isbn, dnb: r.saetze });
+        titel_damals: b.titel, autor_damals: b.autor, isbn: b.isbn, dnb: u.dnb || r.saetze });
     }
     n++;
     if (puffer.length >= FLUSH) { await speichern(); log(`${n} von ${summe} ${JSON.stringify(zahl)}`); }
@@ -470,4 +530,4 @@ fba2b6e3-0a9a-4776-a7dd-44c70bb091e2 fd3c33ad-b39a-4d3f-a704-bb0957410533 fd9514
 `.trim().split(/\s+/);
 
 if (require.main === module) main().catch((e) => { log("Abbruch:", e.message); process.exit(1); });
-module.exports = { satz, autorPasst, titelPasst, stichwortPasst, urteilIsbn, urteilTitel, isbn10aus13, isbnsAus, urteilIsbnNeu, sucheIsbnNeu, teile };
+module.exports = { satz, autorPasst, titelPasst, stichwortPasst, urteilIsbn, urteilTitel, isbn10aus13, isbnsAus, urteilIsbnNeu, sucheIsbnNeu, urteilIsbnAlle, sucheIsbnAlle, titelPasstGanz, teile };
