@@ -157,6 +157,7 @@ async function buildPurchaseLinks(pool, { isbn13, isbn10, bookId }) {
  * GET /api/public/books/home-titles
  * Full history of titles shown on Home as Top Finished and Top Received.
  * Uses public.highlights, not current book flags, so it preserves history.
+ * Plus the newest top discoveries (presented_as = 'top') from books.top_book.
  *
  * IMPORTANT: keep this route above all /:id routes.
  */
@@ -210,8 +211,33 @@ router.get("/home-titles", async (req, res) => {
         h.id DESC
     `, [lang]);
 
+    // Newest top discoveries (first row of the page): straight from the book flags,
+    // so the row grows by itself whenever a book is marked as top.
+    const { rows: topRows } = await pool.query(`
+      SELECT
+        'top' AS presented_as,
+        b.top_book_set_at AS presented_at,
+        b.id::text AS id,
+        b.id::text AS book_id,
+        COALESCE(NULLIF(tt.title, ''), ${TITLE_EXPR}) AS title,
+        ${TITLE_EXPR} AS title_original,
+        tt.title_kind,
+        tt.edition_available,
+        ${AUTHOR_EXPR} AS author
+      FROM public.books b
+      LEFT JOIN public.authors a
+        ON a.id = b.author_id
+      ${titleTranslationJoin(ttReady, "$1")}
+      WHERE b.top_book = true AND b.top_book_set_at IS NOT NULL
+      ORDER BY b.top_book_set_at DESC, b.id
+      LIMIT 60
+    `, [lang]);
+    const topWithCover = topRows
+      .map((row) => ({ ...row, cover_url: resolveCoverUrl(row.id) }))
+      .filter((row) => row.cover_url || (lang && resolveLocaleCover(row.id, lang)));
+
     // Cover of the edition in the UI language, if one was uploaded.
-    const books = (rows || []).map((row) => {
+    const books = [...topWithCover, ...(rows || [])].map((row) => {
       const lc = lang ? resolveLocaleCover(row.id, lang) : null;
       return lc ? { ...row, cover_url: lc.full, cover_home: lc.home } : row;
     });
@@ -499,14 +525,17 @@ router.get("/stats", async (req, res) => {
           WHERE b.top_book = true
             AND b.top_book_set_at >= $1::timestamptz
             AND b.top_book_set_at <  $2::timestamptz
-        )::int AS top
+        )::int AS top,
+
+        -- alle Top-Buecher seit Beginn, unabhaengig von Jahr und Lesestatus (Startseite)
+        count(*) FILTER (WHERE b.top_book = true)::int AS top_total
       FROM public.books b
       `,
       [start, end]
     );
 
     const out =
-      rows[0] || { inventory_total: 0, finished: 0, abandoned: 0, top: 0 };
+      rows[0] || { inventory_total: 0, finished: 0, abandoned: 0, top: 0, top_total: 0 };
 
     // Legacy aliases for older frontends
     out.in_stock = out.inventory_total;

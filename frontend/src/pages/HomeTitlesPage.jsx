@@ -43,6 +43,11 @@ import { useSeo } from "../utils/seo";
 
     const hasCover = (b) => Boolean(coverUrl(b));
 
+const topBooks = useMemo(
+  () => books.filter((b) => b.presented_as === "top" && hasCover(b)),
+  [books]
+);
+
 const finishedBooks = useMemo(
   () => books.filter((b) => b.presented_as === "finished" && hasCover(b)),
   [books]
@@ -60,6 +65,7 @@ const receivedBooks = useMemo(
       <main className="home-titles-page">
         
         <div className="home-titles-rows">
+          {topBooks.length ? <TitleSection title="Top Discovered" books={topBooks} /> : null}
           <TitleSection title="Top Finished" books={finishedBooks} />
           <TitleSection title="Top Received" books={receivedBooks} />
         </div>

@@ -52,6 +52,7 @@ export default function Home() {
     total_books: null,
     finished: null,
     abandoned: null,
+    top: null,
   });
 
   const heroParagraphs = useMemo(
@@ -92,10 +93,10 @@ export default function Home() {
   const proofStats = useMemo(
     () => [
       {
-        key: "finished",
-        label: t("home_proof_finished_label"),
-        meta: t("home_proof_finished_meta"),
-        to: "/stats/finished",
+        key: "top",
+        label: t("home_proof_top_label"),
+        meta: t("home_proof_top_meta"),
+        to: "/stats/top",
       },
     ],
     [t]
@@ -150,6 +151,7 @@ export default function Home() {
           ),
           finished: toIntOrNull(data.finished ?? data.finished_books ?? data.finishedBooks),
           abandoned: toIntOrNull(data.abandoned ?? data.abandoned_books ?? data.abandonedBooks),
+          top: toIntOrNull(data.top_total ?? data.top),
         });
       } catch {
         // keep previous values
@@ -166,7 +168,10 @@ export default function Home() {
     };
   }, [year]);
 
-  const finished = hl?.finished || {};
+  // Left card: newest top discovery (changes by itself). Falls back to the manually
+  // chosen "finished" highlight while the API / snapshot does not deliver it yet.
+  const hasTop = Boolean(hl?.top?.id);
+  const leftItem = (hasTop ? hl.top : hl?.finished) || {};
   const received = hl?.received || {};
 
 const pickCover = useMemo(
@@ -299,10 +304,10 @@ const pickCover = useMemo(
 
 <div className="zr-splitHighlight">
   <HighlightCard
-    item={finished}
-    label={t("home_highlight_left")}
-    to={buildLink(finished)}
-    bgImage={pickCover(finished)}
+    item={leftItem}
+    label={t(hasTop ? "home_highlight_top" : "home_highlight_left")}
+    to={buildLink(leftItem)}
+    bgImage={pickCover(leftItem)}
     left
   />
 
