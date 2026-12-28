@@ -6,6 +6,7 @@
   const { closeFailures } = require("../utils/saveFailures");
   const { resolveCoverUrl } = require("../utils/covers");
   const { isbnVariants } = require("../services/isbnSources");
+  const { findDraftsWithoutIsbnMatch, draftMismatch } = require("../utils/draftMatch");
   const { applyBookKeywords, loadBookKeywords, loadKeywordsForBooks } = require("../routes/keywords");
   // Add this near your other variable definitions
   // backend/controllers/booksPgController.js
@@ -2360,6 +2361,34 @@ return res.json({
     return updateBook(req, res);
   }
 
+  // Alle Lagereinträge (ohne offenen Barcode) mit den Angaben, die das Buch erkennbar machen.
+  async function loadStockDrafts(pool) {
+    const { rows } = await pool.query(`
+      SELECT b.id::text AS id, b.title_display, b.subtitle_display, b.pages,
+             b.isbn13, b.isbn10, b.isbn13_raw, b.added_at, b.reading_status,
+             b.author_id::text AS author_id, a.name_display AS author_name_display
+      FROM public.books b
+      LEFT JOIN public.authors a ON a.id = b.author_id
+      WHERE b.reading_status = 'in_stock'
+        AND NOT EXISTS (
+          SELECT 1 FROM public.barcode_assignments ba
+          WHERE ba.book_id = b.id AND ba.freed_at IS NULL
+        )
+      ORDER BY b.added_at DESC NULLS LAST
+    `);
+    return rows.map((r) => ({ ...r, author: r.author_name_display }));
+  }
+
+  function draftMatchInput(body, isbnInfo) {
+    return {
+      title: normalizeStr(body.title_display),
+      author: normalizeStr(body.name_display ?? body.author_name_display ?? body.author_lastname),
+      authorId: normalizeUuid(body.author_id),
+      pages: normalizeInt(body.pages),
+      isbns: isbnInfo ? isbnVariants(isbnInfo.isbn13, isbnInfo.isbn10, isbnInfo.isbn13_raw) : [],
+    };
+  }
+
   async function registerBook(req, res) {
     const body = req.body || {};
 
@@ -2524,6 +2553,30 @@ return res.json({
                 coverUrl: r.coverUrl || `/uploads/covers/normalized/${r.id}.jpg`,
               })),
             });
+          }
+
+          // Kein Treffer über die ISBN: beim Hochladen fehlt sie oft oder ist falsch gelesen.
+          // Dann über Titel + Autor suchen, und bei Lagereinträgen, die nur Foto und
+          // Seitenzahl haben, über die Seitenzahl.
+          if (variants.length) {
+            const more = findDraftsWithoutIsbnMatch(await loadStockDrafts(pool), draftMatchInput(body, isbnInfo))
+              .map((m) => ({ ...m, coverUrl: resolveCoverUrl(m.draft.id) }))
+              .filter((m) => m.reason === "title_author" || m.coverUrl)
+              .slice(0, 10);
+            if (more.length) {
+              const n = more.length;
+              return res.status(409).json({
+                error: "in_stock_similar_match",
+                message:
+                  `Im Lager ${n === 1 ? "liegt ein Eintrag, der dieses Buch sein könnte" : `liegen ${n} Einträge, die dieses Buch sein könnten`}` +
+                  " (ohne oder mit anderer ISBN). Bitte anhand des Fotos prüfen und übernehmen. Sonst „Neues Buch anlegen“.",
+                candidates: more.map(({ draft, reason, coverUrl }) => ({
+                  ...draft,
+                  match_reason: reason,
+                  coverUrl: coverUrl || `/uploads/covers/normalized/${draft.id}.jpg`,
+                })),
+              });
+            }
           }
         }
       }
@@ -3153,6 +3206,42 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
           body.isbn13_raw ?? body.isbn13Raw ?? body.isbn_raw ?? body.isbn
         )
       : null;
+
+    // ---- Ist es wirklich dieser Lagereintrag? ---------------------------------
+    // Früher ließ sich bei gleicher Seitenzahl der falsche Upload auswählen, das Buch
+    // bekam dann ein fremdes Coverfoto. Bei Widerspruch (oder wenn nur das Foto
+    // Auskunft gibt) erst nachfragen; confirm_draft=true = am Foto geprüft.
+    const draftConfirmed = body.confirm_draft === true || body.confirm_draft === "true";
+    if (!draftConfirmed) {
+      const input = draftMatchInput(body, isbnInfo);
+      input.typedIsbns = isbnVariants(normalizeStr(body.typed_isbn));
+      if (input.title || input.isbns.length) {
+        const stock = await loadStockDrafts(pool);
+        const draft = stock.find((b) => b.id === id.toLowerCase());
+        const mismatch = draft ? draftMismatch(draft, input, stock) : null;
+        if (mismatch) {
+          const forClient = (b, reason) => ({
+            ...b,
+            match_reason: reason,
+            coverUrl: resolveCoverUrl(b.id) || `/uploads/covers/normalized/${b.id}.jpg`,
+          });
+          const messages = {
+            other_draft_isbn: "Ein anderer Lagereintrag hat genau diese ISBN. Wahrscheinlich ist der falsche Eintrag ausgewählt.",
+            title: "Der ausgewählte Lagereintrag hat einen anderen Titel.",
+            author: "Der ausgewählte Lagereintrag hat einen anderen Autor.",
+            isbn: "Der ausgewählte Lagereintrag hat eine andere ISBN.",
+            photo_only: "Zu diesem Lagereintrag gibt es nur Foto und Seitenzahl. Bitte am Foto prüfen.",
+          };
+          return res.status(409).json({
+            error: "draft_needs_confirmation",
+            reason: mismatch.reason,
+            message: messages[mismatch.reason],
+            draft: forClient(draft, "selected"),
+            better: mismatch.better ? forClient(mismatch.better, "isbn") : null,
+          });
+        }
+      }
+    }
 
     const attemptId = await logSaveAttempt(pool, {
       titleDisplay: normalizeStr(body.title_display),

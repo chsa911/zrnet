@@ -774,6 +774,16 @@ export default function BookFormDesktop({
   const liveCheck = liveReadiness(v);
   const liveReady = liveCheck.every((c) => c.ok || c.soft);
   const [hoveredMatch, setHoveredMatch] = useState(null);
+  // Rückfrage "Ist es dieses Buch?": { message, reason, draft, better } vom Server oder aus selectMatch
+  const [draftQuestion, setDraftQuestion] = useState(null);
+  const draftConfirmedRef = useRef(null); // id des am Foto bestätigten Lagereintrags
+  // ISBN, die vor der Auswahl schon eingetippt war: selectMatch überschreibt das Feld,
+  // der Server soll einen Widerspruch trotzdem bemerken. { id, isbn }
+  const typedIsbnRef = useRef(null);
+  // Andere Auswahl oder keine mehr: die Rückfrage gilt nicht mehr
+  useEffect(() => {
+    setDraftQuestion((q) => (q && q.draft?.id !== existingMatch?.id ? null : q));
+  }, [existingMatch?.id]);
   // in_stock books with the same title AND author (independent of page count)
   const [titleAuthorMatches, setTitleAuthorMatches] = useState([]);
   const titleAuthorMatchesRef = useRef([]);
@@ -798,7 +808,7 @@ export default function BookFormDesktop({
       if (!m?.id) continue;
       if (seen.has(m.id)) continue;
       seen.add(m.id);
-      out.push({ ...m, _matchReason: m.match_reason === "pages_exact" ? "pages_exact" : "pages" });
+      out.push({ ...m, _matchReason: ["pages_exact", "title_author"].includes(m.match_reason) ? m.match_reason : "pages" });
     }
     return out;
   }, [titleAuthorMatches, existingMatches]);
@@ -1028,6 +1038,8 @@ export default function BookFormDesktop({
     }
     matchJustSelectedRef.current = true;
     forceNewEntryRef.current = false;
+    const typedIsbn = String(v.isbn13 || v.isbn10 || "").trim();
+    typedIsbnRef.current = existingMatch?.id || !typedIsbn ? null : { id: m.id, isbn: typedIsbn };
     setExistingMatch(m);
     // Vorbelegte Felder: eigene Auswahl behalten, sonst den gespeicherten Wert des Eintrags
     // übernehmen. Liefert der Treffer das Feld nicht mit, leer lassen (= wird nicht überschrieben).
@@ -1506,6 +1518,8 @@ if (!isEdit && (pages == null || pages < 0)) {
     }
 
     if (!isEdit && existingMatch?.id) payload.draft_id = existingMatch.id;
+    if (payload.draft_id && draftConfirmedRef.current === payload.draft_id) payload.confirm_draft = true;
+    if (payload.draft_id && typedIsbnRef.current?.id === payload.draft_id) payload.typed_isbn = typedIsbnRef.current.isbn;
     if (!isEdit && !existingMatch?.id && forceNewEntryRef.current) payload.force_new_entry = true;
 
     if (!isEdit && createReadingStatus) payload.reading_status = createReadingStatus;
@@ -1513,8 +1527,9 @@ if (!isEdit && (pages == null || pages < 0)) {
   }
 
   async function onSubmit(e) {
-    e.preventDefault();
+    e?.preventDefault?.();
     showMsg("", "info");
+    setDraftQuestion(null);
 
     let payload;
     try {
@@ -1584,8 +1599,16 @@ if (!isEdit && (pages == null || pages < 0)) {
         setExistingMatch(null);
         dismissedIsbnMatchesRef.current = new Set();
         forceNewEntryRef.current = false;
+        draftConfirmedRef.current = null;
+        typedIsbnRef.current = null;
       }
     } catch (err) {
+      // Gewählter Lagereintrag passt nicht (oder hat nur ein Foto) -> am Foto nachfragen
+      if (!isEdit && err?.code === "draft_needs_confirmation" && err?.data?.draft?.id) {
+        setDraftQuestion(err.data);
+        showMsg("⚠ Noch NICHT gespeichert: bitte unten am Foto prüfen, ob es dieses Buch ist.", "error");
+        return;
+      }
       // Server-Schutz: Lagereintrag mit gleicher ISBN (oder, ohne ISBN, gleicher Seitenzahl)
       // vorhanden -> anbieten statt doppelt anlegen
       // Server: dieses Buch steht auf der Wunschliste -> Eintrag zur Übernahme anbieten
@@ -1610,7 +1633,7 @@ if (!isEdit && (pages == null || pages < 0)) {
         );
         return;
       }
-      if (!isEdit && (err?.code === "in_stock_isbn_match" || err?.code === "in_stock_pages_match")) {
+      if (!isEdit && ["in_stock_isbn_match", "in_stock_pages_match", "in_stock_similar_match"].includes(err?.code)) {
         const byIsbn = err.code === "in_stock_isbn_match";
         const cands = Array.isArray(err?.data?.candidates) ? err.data.candidates : [];
         setExistingMatches((prev) => {
@@ -2295,6 +2318,73 @@ select.bfd-enr-field {
           {hoveredMatch ? (
             <CoverPreview id={hoveredMatch.id} src={hoveredMatch.coverUrl} />
           ) : null}
+        </div>
+      ) : null}
+
+      {!isEdit && draftQuestion ? (
+        <div className="bfd-msg bfd-existing" role="alertdialog" aria-label="Ist es dieses Buch?">
+          <div className="bfd-existing-text">Ist es dieses Buch?</div>
+          <div style={{ fontWeight: 700, marginTop: 6 }}>{draftQuestion.message}</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 16 }}>
+            <div style={{ flex: "1 1 280px", minWidth: 0 }}>
+              <CoverPreview id={draftQuestion.draft.id} src={draftQuestion.draft.coverUrl} />
+              <div style={{ marginTop: 6, fontWeight: 700 }}>
+                Ausgewählt: {draftQuestion.draft.title_display || "ohne Titel"}
+                {draftQuestion.draft.author_name_display ? ` · ${draftQuestion.draft.author_name_display}` : ""}
+                {draftQuestion.draft.pages ? ` · ${draftQuestion.draft.pages} S.` : ""}
+              </div>
+            </div>
+            {draftQuestion.better ? (
+              <div style={{ flex: "1 1 280px", minWidth: 0 }}>
+                <CoverPreview id={draftQuestion.better.id} src={draftQuestion.better.coverUrl} />
+                <div style={{ marginTop: 6, fontWeight: 700, color: "#1b5e20" }}>
+                  ✔ Gleiche ISBN: {draftQuestion.better.title_display || "ohne Titel"}
+                  {draftQuestion.better.pages ? ` · ${draftQuestion.better.pages} S.` : ""}
+                </div>
+              </div>
+            ) : null}
+          </div>
+          <div className="bfd-existing-actions">
+            {draftQuestion.better ? (
+              <button
+                type="button"
+                className="bfd-btn bfd-btn-update"
+                disabled={busy}
+                onClick={() => {
+                  const b = draftQuestion.better;
+                  setDraftQuestion(null);
+                  setExistingMatches((prev) => [b, ...prev.filter((p) => p.id !== b.id)]);
+                  selectMatch(b);
+                  showMsg("Eintrag mit gleicher ISBN ausgewählt – bitte Angaben prüfen und erneut speichern.", "info");
+                }}
+              >
+                Eintrag mit gleicher ISBN nehmen
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={`bfd-btn ${draftQuestion.better ? "bfd-btn-muted" : "bfd-btn-update"}`}
+              disabled={busy}
+              onClick={() => {
+                draftConfirmedRef.current = draftQuestion.draft.id;
+                onSubmit();
+              }}
+            >
+              {draftQuestion.reason === "photo_only" ? "Ja, dieses Buch – speichern" : "Trotzdem übernehmen und speichern"}
+            </button>
+            <button
+              type="button"
+              className="bfd-btn bfd-btn-clear"
+              disabled={busy}
+              onClick={() => {
+                setDraftQuestion(null);
+                setExistingMatch(null);
+                showMsg("Auswahl aufgehoben – bitte das richtige Buch wählen oder „Neues Buch anlegen“.", "info");
+              }}
+            >
+              Nein, anderes Buch
+            </button>
+          </div>
         </div>
       ) : null}
 
