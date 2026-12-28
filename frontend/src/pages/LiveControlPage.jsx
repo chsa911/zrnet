@@ -284,9 +284,19 @@ export default function LiveControlPage() {
   const reveal = (what, show) =>
     run(async () => setSt(await api("/admin/live/reveal", { method: "POST", body: { bookId: book.id, what, show } })));
 
+  // Beim Barcode und beim Müll: Formular mitspeichern und Cover-Vorschlag übernehmen – ohne extra Knopf
+  async function autoSave(id) {
+    if (studio && sd && studioId === id) await updateBook(id, studioPayload());
+    if (crop && crop.state !== "accepted" && crop.quad && cropId === id) {
+      try {
+        await api(`/admin/covers/crop/${id}/accept`, { method: "POST", body: {} });
+      } catch {}
+    }
+  }
   const trash = () =>
     run(async () => {
       const id = book.id;
+      await autoSave(id);
       await updateBook(id, { reading_status: "abandoned" });
       setConfirmTrash(false);
       // Ergebnis-Anzeige im Live – das Buch ist schon aussortiert, ein Fehler hier ist nicht schlimm
@@ -328,14 +338,7 @@ export default function LiveControlPage() {
     run(async () => {
       const id = book.id;
       if (keepMissing.length) throw new Error(`Es fehlen noch: ${keepMissing.join(", ")}`);
-      // Photo Studio: alles, was im Formular steht, vorher mitspeichern
-      if (studio && sd && studioId === id) await updateBook(id, studioPayload());
-      // Cover-Vorschlag gilt als übernommen, auch ohne "✔ Passt"
-      if (crop && crop.state !== "accepted" && crop.quad && cropId === id) {
-        try {
-          await api(`/admin/covers/crop/${id}/accept`, { method: "POST", body: {} });
-        } catch {}
-      }
+      await autoSave(id);
       await registerExistingBook(id, { width_cm: widthN });
       setConfirmKeep(false);
       setWidth("");
