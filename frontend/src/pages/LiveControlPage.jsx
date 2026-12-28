@@ -296,6 +296,7 @@ export default function LiveControlPage() {
   const trash = () =>
     run(async () => {
       const id = book.id;
+      if (keepMissing.length) throw new Error(`Es fehlen noch: ${keepMissing.join(", ")}`);
       await autoSave(id);
       await updateBook(id, { reading_status: "abandoned" });
       setConfirmTrash(false);
@@ -676,22 +677,6 @@ export default function LiveControlPage() {
     </div>
   ) : null;
   // Müll: abandoned (Kiste und Photo Studio)
-  const trashBlock = book ? (
-    confirmTrash ? (
-      <div className="zr-lc__row">
-        <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={trash} disabled={busy}>
-          Ja, in den Müll
-        </button>
-        <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setConfirmTrash(false)} disabled={busy}>
-          Abbrechen
-        </button>
-      </div>
-    ) : (
-      <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={() => setConfirmTrash(true)} disabled={busy}>
-        🗑 Schlecht → Müll (abandoned)
-      </button>
-    )
-  ) : null;
 
   const studioId = studio && book?.id ? book.id : null;
   const [sd, setSd] = useState(null); // Formular: Daten + verdeckte Werte
@@ -763,6 +748,33 @@ export default function LiveControlPage() {
                 </div>
               ) : null}
             </div>
+  ) : null;
+
+  const trashBlock = book ? (
+    confirmTrash ? (
+      <div className="zr-lc__row">
+        <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={trash} disabled={busy || keepMissing.length > 0}>
+          Ja, in den Müll
+        </button>
+        <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setConfirmTrash(false)} disabled={busy}>
+          Abbrechen
+        </button>
+      </div>
+    ) : (
+      <>
+        <button
+          type="button"
+          className="zr-lc__btn zr-lc__btn--trash"
+          onClick={() => setConfirmTrash(true)}
+          disabled={busy || keepMissing.length > 0}
+        >
+          🗑 Schlecht → Müll (abandoned)
+        </button>
+        {keepMissing.length ? (
+          <div className="zr-lc__err">⚠ Auch für den Müll erst alles eintragen – es fehlen: <b>{keepMissing.join(", ")}</b></div>
+        ) : null}
+      </>
+    )
   ) : null;
 
   // Photo Studio, ein Buch von vorn bis hinten: Daten prüfen, Preise/Jahr verdeckt eingeben
@@ -1361,7 +1373,7 @@ export default function LiveControlPage() {
 
             {confirmTrash ? (
               <div className="zr-lc__row">
-                <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={trash} disabled={busy}>
+                <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={trash} disabled={busy || keepMissing.length > 0}>
                   Ja, in den Müll
                 </button>
                 <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setConfirmTrash(false)} disabled={busy}>
@@ -1369,7 +1381,7 @@ export default function LiveControlPage() {
                 </button>
               </div>
             ) : (
-              <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={() => setConfirmTrash(true)} disabled={busy}>
+              <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={() => setConfirmTrash(true)} disabled={busy || keepMissing.length > 0}>
                 🗑 Schlecht → Müll
               </button>
             )}
