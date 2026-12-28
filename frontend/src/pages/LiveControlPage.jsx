@@ -29,9 +29,9 @@
 //        GET  /api/barcodes/preview-barcode       ?width=  (Vorschau, vergibt nichts)
 //        POST /api/admin/books/:id/register       { width_cm }  (Behalten: Barcode vergeben)
 //        PATCH /api/books/:id                     { reading_status: "abandoned" } (wie der Abandoned-Knopf)
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiUrl } from "../api/apiRoot";
-import { getBook, registerExistingBook, saveTitleTranslations, updateBook } from "../api/books";
+import { autocomplete, getBook, registerExistingBook, saveTitleTranslations, updateBook } from "../api/books";
 import { previewBarcode } from "../api/barcodes";
 import CoverCropEditor from "../components/CoverCropEditor";
 import LiveNavRow from "../components/LiveNavRow";
@@ -688,7 +688,7 @@ export default function LiveControlPage() {
     const m = [];
     if (studio && sd && studioId === book.id) {
       if (!sd.title_display.trim()) m.push("Titel");
-      if (!sd.author_lastname.trim() && !sd.author_firstname.trim()) m.push("Autor");
+      if (!sd.author_display.trim()) m.push("Autor");
       const pg = Number(sd.pages);
       if (!(Number.isInteger(pg) && pg > 0)) m.push("Seitenzahl");
     } else {
@@ -788,11 +788,16 @@ export default function LiveControlPage() {
       .then((b) => {
         if (!alive) return;
         const money = (n) => (n == null ? "" : String(n).replace(".", ","));
+        const authorShown = b.author_name_display || [b.author_firstname, b.author_lastname].filter(Boolean).join(" ");
         setSd({
           title_display: b.title_display || "",
+          author_id: b.author_id || "",
+          author_display: authorShown || "",
           author_firstname: b.author_firstname || "",
           author_lastname: b.author_lastname || "",
+          publisher_id: b.publisher_id || "",
           publisher_name_display: b.publisher_name_display || "",
+          orig: { author: authorShown || "", publisher: b.publisher_name_display || "" },
           pages: b.pages != null ? String(b.pages) : "",
           purchase_price: money(b.purchase_price),
           purchase_price_unknown: !!b.purchase_price_unknown,
@@ -810,12 +815,20 @@ export default function LiveControlPage() {
   const sdSet = (k, v) => setSd((x) => ({ ...x, [k]: v }));
   // Alles aus dem Formular, was ausgefüllt ist – wird beim Barcode automatisch mitgespeichert
   function studioPayload() {
-    const out = {
-      title_display: sd.title_display.trim(),
-      author_firstname: sd.author_firstname.trim(),
-      author_lastname: sd.author_lastname.trim(),
-      publisher_name_display: sd.publisher_name_display.trim(),
-    };
+    const out = { title_display: sd.title_display.trim() };
+    // Autor/Verlag nur, wenn geändert – mit Id, wenn aus den Vorschlägen gewählt
+    if (sd.author_display.trim() !== (sd.orig?.author || "").trim()) {
+      Object.assign(out, {
+        author_firstname: sd.author_firstname.trim(),
+        author_lastname: sd.author_lastname.trim(),
+        name_display: sd.author_display.trim(),
+      });
+      if (sd.author_id) out.author_id = sd.author_id;
+    }
+    if (sd.publisher_name_display.trim() !== (sd.orig?.publisher || "").trim()) {
+      out.publisher_name_display = sd.publisher_name_display.trim();
+      if (sd.publisher_id) out.publisher_id = sd.publisher_id;
+    }
     if (sd.pages.trim()) out.pages = Number(sd.pages);
     if (sd.year_first_published.trim()) out.year_first_published = Number(sd.year_first_published);
     const paid = parseEuro(sd.purchase_price);
@@ -832,19 +845,61 @@ export default function LiveControlPage() {
     await refresh();
   };
   const saveData = () =>
-    run(async () =>
-      saveStudio(
-        {
-          title_display: sd.title_display.trim(),
-          author_firstname: sd.author_firstname.trim(),
-          author_lastname: sd.author_lastname.trim(),
-          publisher_name_display: sd.publisher_name_display.trim(),
-          ...(sd.pages.trim() ? { pages: Number(sd.pages) } : {}),
-          ...(sd.year_first_published.trim() ? { year_first_published: Number(sd.year_first_published) } : {}),
-        },
-        "Daten gespeichert ✔"
-      )
-    );
+    run(async () => {
+      await saveStudio(studioPayload(), "Daten gespeichert ✔");
+      setSd((x) => ({ ...x, orig: { author: x.author_display, publisher: x.publisher_name_display } }));
+    });
+  // Vorschläge wie im Register-Formular: Kürzel ("g." -> John Grisham) oder Anfangsbuchstaben
+  const [ac, setAc] = useState({ field: "", items: [] });
+  const acSeq = useRef(0);
+  const normAbbr = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const runAc = async (field, q) => {
+    const t = String(q || "").trim();
+    const seq = ++acSeq.current;
+    if (!t) return setAc({ field: "", items: [] });
+    try {
+      const items = await autocomplete(field, t, { limit: 30 });
+      if (seq !== acSeq.current) return;
+      const list = field === "publisher_name_display"
+        ? items.filter((it) => [it?.name_display, it?.name, it?.abbr].some((x) => String(x || "").toLowerCase().startsWith(t.toLowerCase())))
+        : items;
+      // genau ein Treffer über das Kürzel -> sofort eintragen
+      const exact = list.filter((it) => normAbbr(it?.abbr) && normAbbr(it?.abbr) === normAbbr(t));
+      if (exact.length === 1 && /[.\s]$|^\S+\.\S*$/.test(String(q))) {
+        field === "publisher_name_display" ? pickPublisher(exact[0]) : pickAuthor(exact[0]);
+        return setAc({ field: "", items: [] });
+      }
+      setAc({ field, items: list.slice(0, 12) });
+    } catch {
+      if (seq === acSeq.current) setAc({ field: "", items: [] });
+    }
+  };
+  const authorLabel = (it) =>
+    [String(it?.name_display || [it?.first_name, it?.last_name].filter(Boolean).join(" ") || "").trim(), String(it?.abbr || "").trim()]
+      .filter(Boolean)
+      .join(" · ");
+  const publisherLabel = (it) => [String(it?.name_display || it?.name || "").trim(), String(it?.abbr || "").trim()].filter(Boolean).join(" · ");
+  function pickAuthor(it) {
+    const first = String(it?.first_name || "").trim();
+    const last = String(it?.last_name || "").trim();
+    const display = String(it?.name_display || "").trim() || [first, last].filter(Boolean).join(" ");
+    setSd((x) => ({ ...x, author_id: String(it?.id || ""), author_display: display, author_firstname: first, author_lastname: last }));
+  }
+  function pickPublisher(it) {
+    setSd((x) => ({ ...x, publisher_id: String(it?.id || ""), publisher_name_display: String(it?.name_display || it?.name || "").trim() }));
+  }
+  const typeAuthor = (val) => {
+    // frei getippt: Vorname = alles bis zum letzten Wort, Nachname = letztes Wort
+    const parts = String(val).trim().split(/\s+/).filter(Boolean);
+    const last = parts.length ? parts[parts.length - 1] : "";
+    const first = parts.slice(0, -1).join(" ");
+    setSd((x) => ({ ...x, author_id: "", author_display: val, author_firstname: first, author_lastname: last }));
+    runAc("author_lastname", val);
+  };
+  const typePublisher = (val) => {
+    setSd((x) => ({ ...x, publisher_id: "", publisher_name_display: val }));
+    runAc("publisher_name_display", val);
+  };
   // Verdeckt eingeben -> speichern -> Rad dreht sofort (Ratezeit sDur)
   const spinStudio = (kind) =>
     run(async () => {
@@ -1002,18 +1057,58 @@ export default function LiveControlPage() {
                       Titel
                       <input value={sd.title_display} onChange={(e) => sdSet("title_display", e.target.value)} />
                     </label>
-                    <label className="zr-lc__field">
-                      Autor Vorname
-                      <input value={sd.author_firstname} onChange={(e) => sdSet("author_firstname", e.target.value)} />
-                    </label>
-                    <label className="zr-lc__field">
-                      Autor Nachname
-                      <input value={sd.author_lastname} onChange={(e) => sdSet("author_lastname", e.target.value)} />
-                    </label>
-                    <label className="zr-lc__field">
-                      Verlag
-                      <input value={sd.publisher_name_display} onChange={(e) => sdSet("publisher_name_display", e.target.value)} />
-                    </label>
+                    <div className="zr-lc__field zr-lc__acWrap">
+                      Autor {sd.author_id ? <span className="zr-lc__acOk">✔ bekannt</span> : sd.author_display.trim() ? <span className="zr-lc__acNew">neu</span> : null}
+                      <input
+                        value={sd.author_display}
+                        placeholder="Name oder Kürzel, z. B. g."
+                        onChange={(e) => typeAuthor(e.target.value)}
+                        onBlur={() => setTimeout(() => setAc({ field: "", items: [] }), 150)}
+                      />
+                      {ac.field === "author_lastname" && ac.items.length ? (
+                        <div className="zr-lc__ac">
+                          {ac.items.map((it, i) => (
+                            <button
+                              key={it?.id || i}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                pickAuthor(it);
+                                setAc({ field: "", items: [] });
+                              }}
+                            >
+                              {authorLabel(it)}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="zr-lc__field zr-lc__acWrap">
+                      Verlag {sd.publisher_id ? <span className="zr-lc__acOk">✔ bekannt</span> : sd.publisher_name_display.trim() ? <span className="zr-lc__acNew">neu</span> : null}
+                      <input
+                        value={sd.publisher_name_display}
+                        placeholder="Name oder Kürzel"
+                        onChange={(e) => typePublisher(e.target.value)}
+                        onBlur={() => setTimeout(() => setAc({ field: "", items: [] }), 150)}
+                      />
+                      {ac.field === "publisher_name_display" && ac.items.length ? (
+                        <div className="zr-lc__ac">
+                          {ac.items.map((it, i) => (
+                            <button
+                              key={it?.id || i}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                pickPublisher(it);
+                                setAc({ field: "", items: [] });
+                              }}
+                            >
+                              {publisherLabel(it)}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                     <label className="zr-lc__field">
                       Seiten
                       <input value={sd.pages} inputMode="numeric" onChange={(e) => sdSet("pages", e.target.value.replace(/\D/g, ""))} />
@@ -1505,6 +1600,12 @@ const CSS = `
 .zr-lc__ai { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #bbb; }
 .zr-lc__aiVerdict { font-size: 20px; font-weight: 800; margin: 4px 0; }
 .zr-lc__aiWhy { margin: 4px 0 8px 18px; padding: 0; }
+.zr-lc__acWrap { position: relative; }
+.zr-lc__ac { position: absolute; z-index: 20; left: 0; right: 0; top: 100%; background: #fff; border: 1px solid #bbb; border-radius: 10px; box-shadow: 0 6px 18px rgba(0,0,0,.15); max-height: 280px; overflow: auto; }
+.zr-lc__ac button { display: block; width: 100%; text-align: left; font: inherit; padding: 9px 12px; border: 0; border-bottom: 1px solid #eee; background: none; cursor: pointer; }
+.zr-lc__ac button:hover { background: #f1f5ff; }
+.zr-lc__acOk { color: #1f8a4c; font-weight: 700; font-size: 12px; margin-left: 6px; }
+.zr-lc__acNew { color: #b06d00; font-weight: 700; font-size: 12px; margin-left: 6px; }
 .zr-lc__fin { background: #eaf6ee; border: 2px solid #1f8a4c; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
 .zr-lc__en { margin: 8px 0; }
 .zr-lc__enShow { display: block; width: 100%; text-align: left; font: inherit; font-weight: 700; font-size: 17px; padding: 10px 12px; border-radius: 10px; border: 1px dashed #888; background: #fff; cursor: pointer; }
