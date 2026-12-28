@@ -1025,8 +1025,14 @@
       function studioPropose(id, force = false) {
         if (studioBusy.has(id)) return;
         studioBusy.add(id);
-        require("../services/coverCrop")
-          .propose(id, { force })
+        const cc = require("../services/coverCrop");
+        cc.propose(id, { force })
+          // Photo Studio: der Vorschlag gilt sofort als übernommen ("✔ Passt" muss niemand drücken);
+          // "✎ Korrigieren" bleibt jederzeit möglich und überschreibt ihn.
+          .then(async (st) => {
+            if (!st || st.state !== "proposed" || !validQuad(st.quad)) return;
+            await cc.accept(id, st.quad, st.rot || 0);
+          })
           .catch((e) => console.error("[studio] auto-crop failed", id, e?.message || e))
           .finally(() => {
             studioBusy.delete(id);

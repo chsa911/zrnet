@@ -327,6 +327,15 @@ export default function LiveControlPage() {
   const keep = () =>
     run(async () => {
       const id = book.id;
+      if (keepMissing.length) throw new Error(`Es fehlen noch: ${keepMissing.join(", ")}`);
+      // Photo Studio: alles, was im Formular steht, vorher mitspeichern
+      if (studio && sd && studioId === id) await updateBook(id, studioPayload());
+      // Cover-Vorschlag gilt als übernommen, auch ohne "✔ Passt"
+      if (crop && crop.state !== "accepted" && crop.quad && cropId === id) {
+        try {
+          await api(`/admin/covers/crop/${id}/accept`, { method: "POST", body: {} });
+        } catch {}
+      }
       await registerExistingBook(id, { width_cm: widthN });
       setConfirmKeep(false);
       setWidth("");
@@ -681,7 +690,28 @@ export default function LiveControlPage() {
     )
   ) : null;
 
+  const studioId = studio && book?.id ? book.id : null;
+  const [sd, setSd] = useState(null); // Formular: Daten + verdeckte Werte
+  const [sdMsg, setSdMsg] = useState("");
+  const [sDur, setSDur] = useState(15);
+  // Barcode nur, wenn Titel, Autor und Seitenzahl da sind (Photo Studio: aus dem Formular)
+  function missingForKeep() {
+    if (!book) return [];
+    const m = [];
+    if (studio && sd && studioId === book.id) {
+      if (!sd.title_display.trim()) m.push("Titel");
+      if (!sd.author_lastname.trim() && !sd.author_firstname.trim()) m.push("Autor");
+      const pg = Number(sd.pages);
+      if (!(Number.isInteger(pg) && pg > 0)) m.push("Seitenzahl");
+    } else {
+      if (!String(book.title || "").trim()) m.push("Titel");
+      if (!String(book.author || "").trim()) m.push("Autor");
+      if (!(Number(book.pages) > 0)) m.push("Seitenzahl");
+    }
+    return m;
+  }
   // Behalten: Cover ab -> Breite -> Barcode (Kiste und Photo Studio)
+  const keepMissing = missingForKeep();
   const keepBlock = book ? (
             <div className="zr-lc__good">
               <b>✔ Behalten:</b> Cover ab, Seitenbündel messen ({book.pages ?? "?"} Seiten), Breite eintippen.
@@ -718,20 +748,22 @@ export default function LiveControlPage() {
                   type="button"
                   className="zr-lc__btn zr-lc__btn--keep"
                   onClick={() => setConfirmKeep(true)}
-                  disabled={busy || !preview?.candidate}
+                  disabled={busy || !preview?.candidate || keepMissing.length > 0}
                 >
                   ✔ Behalten → Barcode
                 </button>
               )}
+              {keepMissing.length ? (
+                <div className="zr-lc__err">
+                  ⚠ Barcode erst, wenn alles da ist – es fehlen: <b>{keepMissing.join(", ")}</b>
+                  {studio ? " (oben unter „✏️ Daten prüfen“ eintragen)" : ""}
+                </div>
+              ) : null}
             </div>
   ) : null;
 
   // Photo Studio, ein Buch von vorn bis hinten: Daten prüfen, Preise/Jahr verdeckt eingeben
   // und sofort raten lassen, am Ende Cover ab -> Breite -> Barcode.
-  const studioId = studio && book?.id ? book.id : null;
-  const [sd, setSd] = useState(null); // Formular: Daten + verdeckte Werte
-  const [sdMsg, setSdMsg] = useState("");
-  const [sDur, setSDur] = useState(15);
   useEffect(() => {
     setSd(null);
     setSdMsg("");
@@ -761,6 +793,24 @@ export default function LiveControlPage() {
     };
   }, [studioId]);
   const sdSet = (k, v) => setSd((x) => ({ ...x, [k]: v }));
+  // Alles aus dem Formular, was ausgefüllt ist – wird beim Barcode automatisch mitgespeichert
+  function studioPayload() {
+    const out = {
+      title_display: sd.title_display.trim(),
+      author_firstname: sd.author_firstname.trim(),
+      author_lastname: sd.author_lastname.trim(),
+      publisher_name_display: sd.publisher_name_display.trim(),
+    };
+    if (sd.pages.trim()) out.pages = Number(sd.pages);
+    if (sd.year_first_published.trim()) out.year_first_published = Number(sd.year_first_published);
+    const paid = parseEuro(sd.purchase_price);
+    if (paid != null) out.purchase_price = paid;
+    const np = parseEuro(sd.new_price);
+    if (np != null) Object.assign(out, { new_price: np, new_price_currency: sd.new_price_currency === "DM" ? "DM" : "EUR" });
+    const yr = Number(sd.edition_year);
+    if (Number.isInteger(yr) && yr >= 1450 && yr <= new Date().getFullYear()) out.edition_year = yr;
+    return out;
+  }
   const saveStudio = async (payload, okMsg) => {
     await updateBook(studioId, payload);
     setSdMsg(okMsg);
