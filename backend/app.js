@@ -396,7 +396,7 @@ app.get("/api/public/home-highlights", async (req, res) => {
     const ttReady = await titleTranslationsReady(pool);
     const buyReady = ttReady && (await titlePurchaseUrlReady(pool));
 
-    const { rows } = await pool.query(`
+    const selectHighlights = `
       SELECT
         b.home_featured_slot AS slot,
         b.id::text AS id,
@@ -413,8 +413,20 @@ app.get("/api/public/home-highlights", async (req, res) => {
       FROM public.books b
       LEFT JOIN public.authors a ON a.id = b.author_id
       ${titleTranslationJoin(ttReady, "$1")}
-      WHERE b.home_featured_slot IN ('finished','received')
-    `, [lang]);
+    `;
+    const { rows } = await pool.query(
+      `${selectHighlights} WHERE b.home_featured_slot IN ('finished','received')`,
+      [lang]
+    );
+    // newest top discoveries: the home page shows the first one that has a cover,
+    // so the card changes by itself whenever a book is marked as top
+    const { rows: topRows } = await pool.query(
+      `${selectHighlights}
+       WHERE b.top_book = true AND b.top_book_set_at IS NOT NULL
+       ORDER BY b.top_book_set_at DESC, b.id
+       LIMIT 30`,
+      [lang]
+    );
 
     const empty = {
       id: "",
@@ -429,13 +441,14 @@ app.get("/api/public/home-highlights", async (req, res) => {
     const out = {
       finished: { ...empty },
       received: { ...empty },
+      top: { ...empty },
       updatedAt: new Date().toISOString(),
     };
 
-    for (const r of rows) {
+    const mapRow = (r) => {
       const coverUrl = resolveCoverUrl(r.id, lang);
       const localeCover = lang ? resolveLocaleCover(r.id, lang) : null;
-      const mapped = {
+      return {
         id: r.id,
         authorNameDisplay: r.author_name_display || null,
         titleDisplay: r.title_display || null,
@@ -447,8 +460,18 @@ app.get("/api/public/home-highlights", async (req, res) => {
         coverLocale: localeCover ? lang : null,
         buy: r.buy,
       };
-      if (r.slot === "finished") out.finished = mapped;
-      if (r.slot === "received") out.received = mapped;
+    };
+
+    for (const r of rows) {
+      if (r.slot === "finished") out.finished = mapRow(r);
+      if (r.slot === "received") out.received = mapRow(r);
+    }
+    for (const r of topRows) {
+      if (r.id === out.received.id) continue; // not the same book on both cards
+      const mapped = mapRow(r);
+      if (!mapped.cover_home || !mapped.titleDisplay) continue;
+      out.top = mapped;
+      break;
     }
 
     res.setHeader("Cache-Control", "no-store");
