@@ -74,6 +74,25 @@ function authorLine(b) {
   return [nat ? `${nat} author` : null, life || null].filter(Boolean).join(" · ");
 }
 // Sprach-Kennzeichen: "Original language: EN" bzw. "Translated from EN" (Ausgabe in anderer Sprache)
+// Englischer Titel (offizielle Ausgabe, unsere Übersetzung oder englisches Original); sonst Original
+function roulQuestion(kind) {
+  return kind === "year"
+    ? "When was this copy printed?"
+    : kind === "new"
+    ? "What did it cost new in the store?"
+    : kind === "used"
+    ? "What do people ask for it online, used?"
+    : "What did it cost at the flea market?";
+}
+
+function englishTitle(b) {
+  return b?.titleEn || b?.title || "";
+}
+
+function isEnglish(b) {
+  return String(b?.originalLanguage || b?.language || "").toLowerCase() === "en";
+}
+
 function langBadge(b) {
   const code = (x) => String(x || "").trim().slice(0, 5).toUpperCase();
   const orig = code(b.originalLanguage || b.language);
@@ -102,6 +121,7 @@ export default function LivePage() {
   const [stopped, setStopped] = useState(false);
   const [fresh, setFresh] = useState(false);
   const lastId = useRef(null);
+  const reloadRef = useRef(() => {});
   const [live, setLive] = useState(null);
 
   useEffect(() => {
@@ -151,6 +171,7 @@ export default function LivePage() {
       }
     };
 
+    reloadRef.current = load;
     load();
     const timer = setInterval(load, pollMs);
     const onVis = () => document.visibilityState === "visible" && load();
@@ -186,13 +207,33 @@ export default function LivePage() {
 
   const book = data?.book || null;
   const stock = (data?.mode || live?.mode) === "stock";
+  const studio = (live?.mode || data?.mode) === "studio";
+  // Photo Studio: bei jeder Änderung (neues Foto zugeschnitten, Seiten aufgedeckt, Modus) sofort neu laden
+  const liveAt = live?.at || 0;
+  const liveMode = live?.mode || null;
+  useEffect(() => {
+    if (liveMode === "studio" || data?.mode === "studio") reloadRef.current();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveAt, liveMode]);
   const hidden = !!book?.hidden; // Bestand, Cover noch nicht aufgedeckt
   const storyText = book && live?.storyBookId === book.id ? live.storyText : "";
   const reading = book && live?.reading?.bookId === book.id ? live.reading : null;
-  const result = live?.result && Date.now() - live.result.at < RESULT_MS ? live.result : null;
+  // Ergebnis (Behalten/Müll): im Photo Studio bleibt es stehen, bis das nächste Buch beginnt;
+  // in der Kiste/im Bestand kommt sofort das nächste Buch, dort RESULT_MS lang.
+  const studioNow = (live?.mode || data?.mode) === "studio";
+  const result =
+    live?.result &&
+    (studioNow ? !!book && live.result.bookId === book.id : Date.now() - live.result.at < RESULT_MS)
+      ? live.result
+      : null;
+  // "Will I read it?" – Vorhersage der Zuschauer, bis die Entscheidung fällt
+  const prophecy = book && live?.prophecy?.bookId === book.id && !result ? live.prophecy : null;
+  // KI-Prognose: verdeckt nur "locked in", nach dem Aufdecken Zahl und Gründe
+  const ai = book && live?.ai?.bookId === book.id ? live.ai : null;
+  const aiShown = ai && ai.revealed && ai.data && !result ? ai.data : null;
   // Cover-Werkstatt im Live: "Restoring the cover …", danach 7 s Vorher -> Nachher
   const cf = live?.coverFix && book && live.coverFix.bookId === book.id ? live.coverFix : null;
-  const now = useTick(!!reading || !!result || !!cf);
+  const now = useTick(!!reading || !!result || !!cf || !!prophecy);
   const fix = cf && (cf.phase === "working" || now - cf.at < 7000) ? cf : null;
   // Beim Probelesen tritt die Roulette-Scheibe zurück
   const roul =
@@ -235,14 +276,18 @@ export default function LivePage() {
             {authorLine(book) ? <small>{authorLine(book)}</small> : null}
           </div>
         ) : null}
-        <h1 className="zr-live__title">{book.title || "Untitled"}</h1>
-        {langBadge(book) ? <div className="zr-live__lang">{langBadge(book)}</div> : null}
-        {book.titleEn && book.titleEn !== book.title ? (
-          <div className="zr-live__titleEn">
-            “{book.titleEn}”{book.titleEnKind ? <small>{TITLE_EN_KIND[book.titleEnKind] || ""}</small> : null}
+        {/* Live auf Englisch: englischer Titel groß, Originaltitel klein darunter */}
+        <h1 className="zr-live__title">{englishTitle(book) || "Untitled"}</h1>
+        {book.titleEn && book.titleEn !== book.title && book.title ? (
+          <div className="zr-live__origTitle">
+            Original title: “{book.title}”{book.titleEnKind ? <small>{TITLE_EN_KIND[book.titleEnKind] || ""}</small> : null}
           </div>
         ) : null}
-        {book.subtitle ? <div className="zr-live__subtitle">{book.subtitle}</div> : null}
+        {langBadge(book) ? <div className="zr-live__lang">{langBadge(book)}</div> : null}
+        {/* Live auf Englisch: Untertitel übersetzt; ohne Übersetzung nur bei englischen Büchern */}
+        {book.subtitleEn || (book.subtitle && isEnglish(book)) ? (
+          <div className="zr-live__subtitle">{book.subtitleEn || book.subtitle}</div>
+        ) : null}
         <dl className="zr-live__meta">
           {meta.map((m) => (
             <div key={m.k} className={m.guess ? "is-guess" : m.first ? "is-first" : undefined}>
@@ -253,6 +298,31 @@ export default function LivePage() {
         </dl>
       </div>
     </section>
+  ) : null;
+
+  // Roulette-Bühne (Kiste, Bestand, Photo Studio): das Buch liegt unter der Kamera, hier die Scheibe
+  const stage = roul && book ? (
+        <section key={book.id} className="zr-live__stage">
+          <div className="zr-live__ask">{roulQuestion(roul.kind)}</div>
+          <div className="zr-live__wheel">
+            <PriceRoulette
+              key={roul.at}
+              kind={roul.kind}
+              segs={roul.segs}
+              target={roul.target}
+              dur={roul.dur}
+              jitter={roul.jitter}
+              spinKey={roul.at}
+              skip={roulSkip}
+              compare={roul.compare || null}
+            />
+          </div>
+          {roul.kind === "year" && yearShown && book.year && String(book.year) !== String(printed) ? (
+            <div className="zr-live__first">
+              First published: <b>{book.year}</b>
+            </div>
+          ) : null}
+        </section>
   ) : null;
 
   // Bestand: verdecktes Seitenbündel
@@ -274,7 +344,9 @@ export default function LivePage() {
           Flohmarkt-<b>Roulette</b>
         </span>
         <span className="zr-live__count">
-          {stock ? (
+          {studio ? (
+            <>📸 Photo Studio</>
+          ) : stock ? (
             <>
               Reading pile: <b>{data?.remaining ?? "–"}</b>
             </>
@@ -286,34 +358,85 @@ export default function LivePage() {
         </span>
       </header>
 
-      {!book ? (
+      {studio ? (
+        // Photo Studio: frisch fotografiertes Cover, automatisch zugeschnitten; Seitenzahl raten,
+        // danach Preis/Jahr verdeckt eingegeben -> Roulette
+        !book ? (
+          <section className="zr-live__idle">
+            <div className="zr-live__idleQ">📸 Photo Studio</div>
+            <div className="zr-live__idleHint">Next cover coming up – watch the camera!</div>
+          </section>
+        ) : (
+          // Ist das Cover geprüft, braucht es keinen Platz mehr: das Rad dreht an seiner Stelle,
+          // die Buchinfos bleiben rechts stehen.
+          <section key={book.id} className={`zr-live__book${fresh ? " is-fresh" : ""}${roul ? " is-roul" : ""}`}>
+            <div className="zr-live__coverWrap">
+              {roul ? (
+                <div className="zr-live__wheelSlot">
+                  <PriceRoulette
+                    key={roul.at}
+                    kind={roul.kind}
+                    segs={roul.segs}
+                    target={roul.target}
+                    dur={roul.dur}
+                    jitter={roul.jitter}
+                    spinKey={roul.at}
+                    skip={roulSkip}
+                    compare={roul.compare || null}
+                  />
+                </div>
+              ) : book.cover ? (
+                <img className="zr-live__cover" src={book.cover} alt="" />
+              ) : (
+                <div className="zr-live__develop">Developing the photo …</div>
+              )}
+            </div>
+            <div className="zr-live__text">
+              {book.author ? <div className="zr-live__author">{book.author}</div> : null}
+              <h1 className="zr-live__title">{englishTitle(book) || "New arrival"}</h1>
+              {book.titleEn && book.titleEn !== book.title && book.title ? (
+                <div className="zr-live__origTitle">Original title: “{book.title}”</div>
+              ) : null}
+              {langBadge(book) ? <div className="zr-live__lang">{langBadge(book)}</div> : null}
+              <dl className="zr-live__meta">
+                {book.genre ? (
+                  <div>
+                    <dt>Genre</dt>
+                    <dd>{book.genre}</dd>
+                  </div>
+                ) : null}
+                {book.publisher ? (
+                  <div>
+                    <dt>Publisher</dt>
+                    <dd>{book.publisher}</dd>
+                  </div>
+                ) : null}
+                <div className={book.pages == null ? "is-guess" : undefined}>
+                  <dt>Pages</dt>
+                  <dd>{book.pages != null ? book.pages : "? – guess!"}</dd>
+                </div>
+              </dl>
+              {roul ? (
+                <div className="zr-live__studioAsk">{roulQuestion(roul.kind)}</div>
+              ) : book.pages == null ? (
+                <div className="zr-live__studioAsk">How many pages? Drop your guess in the chat!</div>
+              ) : null}
+              {roul && roul.kind === "year" && yearShown && book.year && String(book.year) !== String(printed) ? (
+                <div className="zr-live__first">
+                  First published: <b>{book.year}</b>
+                </div>
+              ) : null}
+            </div>
+          </section>
+        )
+      ) : !book ? (
         stock ? (
           mystery
         ) : (
           <section className="zr-live__empty">{data ? "The box is empty – thanks for watching!" : "Loading …"}</section>
         )
       ) : roul && !reading ? (
-        // Roulette: das Buch liegt unter der Kamera, hier nur die Scheibe
-        <section key={book.id} className="zr-live__stage">
-          <div className="zr-live__ask">{roul.kind === "year" ? "When was this copy printed?" : "What did it cost at the flea market?"}</div>
-          <div className="zr-live__wheel">
-            <PriceRoulette
-              key={roul.at}
-              kind={roul.kind}
-              segs={roul.segs}
-              target={roul.target}
-              dur={roul.dur}
-              jitter={roul.jitter}
-              spinKey={roul.at}
-              skip={roulSkip}
-            />
-          </div>
-          {roul.kind === "year" && yearShown && book.year && String(book.year) !== String(printed) ? (
-            <div className="zr-live__first">
-              First published: <b>{book.year}</b>
-            </div>
-          ) : null}
-        </section>
+        stage
       ) : hidden ? (
         mystery
       ) : reading || stock ? (
@@ -350,7 +473,39 @@ export default function LivePage() {
         </aside>
       ) : null}
 
-      {result && result.at + RESULT_MS > now ? (
+      {aiShown ? (
+        <aside key={`ai-${ai.at}`} className="zr-live__reading zr-live__ai">
+          <span className="zr-live__readHead">🤖 AI says</span>
+          <span className={`zr-live__aiVerdict is-${aiShown.verdict === "READ IT" ? "read" : "trash"}`}>
+            {aiShown.verdict === "READ IT" ? "📖" : "🗑️"} {aiShown.percent} % {aiShown.verdict}
+          </span>
+          <span className="zr-live__aiConf">
+            {aiShown.confidence === "coin flip" ? "it's a coin flip!" : aiShown.confidence}
+          </span>
+          {(aiShown.reasons || []).length ? (
+            <ul className="zr-live__aiWhy">
+              {aiShown.reasons.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          ) : null}
+        </aside>
+      ) : prophecy ? (
+        <aside key={prophecy.at} className="zr-live__reading zr-live__prophecy">
+          <span className="zr-live__readHead">🔮 Will I read it?</span>
+          {prophecy.at + prophecy.dur * 1000 > now ? (
+            <span className={`zr-live__clock${prophecy.at + prophecy.dur * 1000 - now <= 5_000 ? " is-end" : ""}`}>
+              {mmss(prophecy.at + prophecy.dur * 1000 - now)}
+            </span>
+          ) : (
+            <span className="zr-live__clock">Closed</span>
+          )}
+          <span className="zr-live__vote">Predict in the chat: 📖 READ IT or 🗑️ TRASH IT</span>
+          {ai && !ai.revealed ? <span className="zr-live__aiLock">🤖 The AI has locked in its prediction 🔒</span> : null}
+        </aside>
+      ) : null}
+
+      {result && (studioNow || result.at + RESULT_MS > now) ? (
         <div key={result.at} className={`zr-live__result is-${result.kind}`}>
           <img src={result.cover} alt="" />
           <div className="zr-live__resText">
@@ -358,7 +513,18 @@ export default function LivePage() {
               {result.kind === "keep" ? "Keep ✔" : result.kind === "stay" ? "Stays ✔" : "Trash ✗"}
             </div>
             {result.kind === "stay" ? <div className="zr-live__resTitle">Back on the reading pile</div> : null}
-            <div className="zr-live__resTitle">{result.title || ""}</div>
+            {result.prophecy ? (
+              <div className="zr-live__resProph">
+                {result.kind === "trash" ? "🔮 Who predicted TRASH IT?" : "🔮 Who predicted READ IT?"}
+              </div>
+            ) : null}
+            {ai && ai.data && result.bookId === ai.bookId && result.kind !== "stay" ? (
+              <div className="zr-live__resAi">
+                🤖 AI said {ai.data.verdict} ({ai.data.percent} %) –{" "}
+                {(ai.data.verdict === "READ IT") === (result.kind === "keep") ? "right ✔" : "wrong ✘"}
+              </div>
+            ) : null}
+            <div className="zr-live__resTitle">{result.titleEn || result.title || ""}</div>
             {result.kind === "keep" && result.barcode ? (
               <div className="zr-live__resCode">
                 <small>Barcode</small>
@@ -384,7 +550,7 @@ export default function LivePage() {
 
       {storyText ? (
         <aside key={live.storyBookId} className="zr-live__story">
-          <div className="zr-live__storyHead">★ Wusstest du?</div>
+          <div className="zr-live__storyHead">★ Did you know?</div>
           <div className="zr-live__storyText">{storyText}</div>
         </aside>
       ) : null}
@@ -431,6 +597,14 @@ const CSS = `
   .zr-live__book { flex-direction: column; justify-content: center; text-align: center; }
   .zr-live__meta { justify-content: center; }
 }
+.zr-live__develop { width: 40vmin; aspect-ratio: 2 / 3; border-radius: 1.5vmin; display: flex; align-items: center; justify-content: center;
+  text-align: center; padding: 3vmin; font-size: 3.4vmin; color: var(--muted); background: var(--card); animation: zrLiveDev 1.4s ease-in-out infinite alternate; }
+@keyframes zrLiveDev { from { opacity: .45; } to { opacity: 1; } }
+.zr-live__wheelSlot .zr-roul__box { width: min(58vmin, 520px); }
+.zr-live__wheelSlot .zr-roul__status { font-size: 4.6vmin; }
+.zr-live__wheelSlot .zr-roul__cmp b { font-size: 3.8vmin; }
+.zr-live__wheelSlot .zr-roul__cmp > div { min-width: 13vmin; padding: 1vmin 1.4vmin; }
+.zr-live__studioAsk { margin-top: 3vmin; font-size: 3.6vmin; color: var(--accent); font-weight: 800; }
 .zr-live__coverWrap { position: relative; flex: 0 1 auto; min-height: 0; height: 88%; max-width: 50%; display: flex; align-items: center; justify-content: center; }
 @media (orientation: portrait) { .zr-live__coverWrap { height: 58%; max-width: 100%; } }
 .zr-live__cover {
@@ -472,6 +646,8 @@ const CSS = `
 .zr-live__idleYear span { display: block; font-size: 3.6vmin; color: var(--muted); margin-top: 1vmin; }
 .zr-live__author small { display: block; font-size: .62em; font-weight: 500; color: var(--muted); margin-top: .4vmin; }
 .zr-live__lang { display: inline-block; margin-top: 1vmin; font-size: 2.6vmin; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; padding: .5vmin 1.6vmin; border-radius: 99vmin; border: .3vmin solid currentColor; color: var(--muted); }
+.zr-live__origTitle { font-size: 3.2vmin; margin-top: .4vmin; color: var(--muted); }
+.zr-live__origTitle small { display: inline-block; margin-left: 1.4vmin; font-size: .7em; color: #e9b949; text-transform: uppercase; letter-spacing: .06em; }
 .zr-live__titleEn { font-size: 4.4vmin; font-style: italic; margin-top: .6vmin; color: #e9b949; }
 .zr-live__titleEn small { display: inline-block; margin-left: 1.4vmin; font-size: .55em; font-style: normal; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .zr-live__empty { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 5vmin; color: var(--muted); }
@@ -514,6 +690,14 @@ const CSS = `
 .zr-live__readHead { font-size: 4.4vmin; font-weight: 900; text-transform: uppercase; }
 .zr-live__clock { font-size: 6.4vmin; font-weight: 900; font-variant-numeric: tabular-nums; background: rgba(0,0,0,.25); padding: .2vmin 2vmin; border-radius: 1.6vmin; }
 .zr-live__clock.is-end { background: #e9b949; color: #17161b; animation: zrLivePulse 1s ease-in-out infinite; }
+.zr-live__prophecy { background: #5b3fa8; }
+.zr-live__ai { background: #1d6b5c; }
+.zr-live__aiVerdict { font-size: 6vmin; font-weight: 900; background: rgba(0,0,0,.25); padding: .2vmin 2vmin; border-radius: 1.6vmin; }
+.zr-live__aiConf { font-size: 3.4vmin; font-weight: 700; opacity: .9; }
+.zr-live__aiWhy { flex-basis: 100%; margin: .6vmin 0 0; padding: 0 0 0 4vmin; font-size: 3.2vmin; font-weight: 600; line-height: 1.35; }
+.zr-live__aiLock { flex-basis: 100%; text-align: center; font-size: 3vmin; font-weight: 700; opacity: .85; }
+.zr-live__resAi { margin-top: 1vmin; font-size: 3.2vmin; font-weight: 800; color: #8fe3cf; }
+.zr-live__resProph { margin-top: 1.4vmin; font-size: 3.6vmin; font-weight: 800; color: #e9b949; }
 .zr-live__vote { flex-basis: 100%; text-align: center; font-size: 3.4vmin; font-weight: 700; }
 .zr-live__result {
   position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; gap: 4vmin;

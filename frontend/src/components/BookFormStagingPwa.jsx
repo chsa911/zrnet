@@ -566,7 +566,17 @@ export default function BookFormStagingPwa({
   }, [scannerOpen]);
 
   function setField(key, value) {
-    setV((prev) => ({ ...prev, [key]: value }));
+    setV((prev) => {
+      const next = { ...prev, [key]: value };
+      // Name vom Cover getippt: Reste aus dem ISBN-Lookup nicht mitschicken
+      if (key === "name_display") {
+        next.author_firstname = "";
+        next.author_lastname = "";
+      } else if (key === "author_firstname" || key === "author_lastname") {
+        next.name_display = [next.author_firstname, next.author_lastname].map((x) => String(x || "").trim()).filter(Boolean).join(" ");
+      }
+      return next;
+    });
   }
 
   async function fillFromLookup(isbn) {
@@ -583,6 +593,10 @@ export default function BookFormStagingPwa({
         subtitle_display: prev.subtitle_display || toStr(s.subtitle_display),
         pages: prev.pages || toStr(s.pages),
         edition_year: prev.edition_year || toStr(s.edition_year),
+        // Neupreis aus dem DNB-Katalog still mitnehmen (wird beim Speichern mitgeschickt)
+        ...(!prev.new_price && s.new_price != null
+          ? { new_price: toStr(s.new_price), new_price_currency: s.new_price_currency || "EUR", new_price_source: s.new_price_source || "dnb" }
+          : {}),
         name_display:
           prev.name_display ||
           toStr(
@@ -802,6 +816,16 @@ export default function BookFormStagingPwa({
     // "Ausgabe von": Jahr dieser Ausgabe (aus dem ISBN-Lookup oder vom Impressum)
     const editionYear = parseIntOrNull(v.edition_year);
     if (editionYear !== null) payload.edition_year = editionYear;
+
+    // Neupreis (aus dem ISBN-Lookup, DNB-Katalog)
+    {
+      const np = Number(String(v.new_price ?? "").replace(",", "."));
+      if (String(v.new_price ?? "").trim() && Number.isFinite(np) && np >= 0) {
+        payload.new_price = Math.round(np * 100) / 100;
+        payload.new_price_currency = v.new_price_currency || "EUR";
+        payload.new_price_source = v.new_price_source || "dnb";
+      }
+    }
 
     const nullableStrings = [
       "author_firstname",

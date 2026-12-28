@@ -11,6 +11,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiUrl } from "../api/apiRoot";
 import { updateBook } from "../api/books";
+import LiveNavRow from "../components/LiveNavRow";
 
 const POLL_MS = 30_000;
 
@@ -86,6 +87,7 @@ export default function LiveBoxPage() {
   return (
     <main className="zr-box">
       <style>{CSS}</style>
+      <LiveNavRow />
       <header className="zr-box__head">
         <div>
           <h1>Live-Kiste</h1>

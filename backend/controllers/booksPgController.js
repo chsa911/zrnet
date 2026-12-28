@@ -23,6 +23,44 @@ function normalizePrice(v) {
   return Math.round(n * 100) / 100;
 }
 
+// Neupreis & "Kaufpreis unbekannt" (Migration V20261224_01) – gemeinsame Übernahme
+// für Anlegen, Bearbeiten, Registrieren und Patch. Nur Spalten, die es gibt.
+function normalizeCurrency(v) {
+  const s = String(v ?? "").trim().toUpperCase();
+  if (s === "EUR" || s === "€") return "EUR";
+  if (s === "DM" || s === "DEM") return "DM";
+  return null;
+}
+function normalizePriceSource(v) {
+  const s = String(v ?? "").trim().toLowerCase();
+  return ["book", "dnb", "research"].includes(s) ? s : null;
+}
+function applyPriceExtras(updates, body, cols, { onlySet = false } = {}) {
+  if (!body) return updates;
+  const put = (k, val) => {
+    if (!cols.has(k)) return;
+    if (onlySet && (val === null || val === undefined || val === false)) return;
+    updates[k] = val;
+  };
+  if (body.purchase_price_unknown !== undefined) put("purchase_price_unknown", body.purchase_price_unknown === true || body.purchase_price_unknown === "true");
+  if (body.new_price !== undefined) {
+    const n = normalizePrice(body.new_price);
+    put("new_price", n);
+    if (n == null) { put("new_price_currency", null); put("new_price_source", null); }
+  }
+  if (body.new_price_currency !== undefined && (body.new_price === undefined || normalizePrice(body.new_price) != null)) {
+    put("new_price_currency", normalizeCurrency(body.new_price_currency) || (normalizePrice(body.new_price) != null ? "EUR" : null));
+  }
+  if (body.new_price_source !== undefined && (body.new_price === undefined || normalizePrice(body.new_price) != null)) {
+    put("new_price_source", normalizePriceSource(body.new_price_source));
+  }
+  // Ein eingetragener Kaufpreis hebt "unbekannt" auf
+  if (body.purchase_price !== undefined && normalizePrice(body.purchase_price) != null && cols.has("purchase_price_unknown")) {
+    updates.purchase_price_unknown = false;
+  }
+  return updates;
+}
+
 function cmToMm(v) {
   // empty input means "unknown", not 0 mm (0 violates books_*_mm_check)
   if (v === null || v === undefined || String(v).trim() === "") return null;
@@ -457,6 +495,13 @@ sub: row.subgenre_abbr ?? row.sub_genre ?? null,
       first_publish_year: row.year_first_published ?? null,
       edition_year: row.edition_year ?? null,
       purchase_price: row.purchase_price != null ? Number(row.purchase_price) : null,
+      purchase_price_unknown: !!row.purchase_price_unknown,
+      new_price: row.new_price != null ? Number(row.new_price) : null,
+      new_price_currency: row.new_price_currency ?? null,
+      new_price_source: row.new_price_source ?? null,
+      used_price_median: row.used_price_median != null ? Number(row.used_price_median) : null,
+      used_price_count: row.used_price_count ?? null,
+      used_price_checked_at: row.used_price_checked_at ?? null,
       width_cm: widthCm,
       height_cm: heightCm,
 
@@ -882,6 +927,11 @@ action_time_year: row.action_time_year ?? null,
     return { first: parts.slice(0, -1).join(" "), last: parts[parts.length - 1] };
   }
 
+  // Vergleichsform eines Autorennamens: ohne Groß/Klein, Akzente, Satz- und Leerzeichen
+  function authorNameKey(v) {
+    return String(v ?? "").normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  }
+
   function normalizeUuid(v) {
     const s = String(v || "").trim();
     return UUID_RE.test(s) ? s : null;
@@ -1037,8 +1087,13 @@ action_time_year: row.action_time_year ?? null,
     const last = normalizeStr(lastName);
     const guessed = splitNameDisplay(disp);
 
-    const effFirst = first ?? guessed.first;
-    const effLast = last ?? guessed.last;
+    // Der angezeigte Name (vom Cover) hat Vorrang. Vor-/Nachname, die nicht dazu
+    // passen (z. B. Rest aus dem ISBN-Lookup), werden verworfen – sonst würde unten
+    // über den alten Namen der falsche Autor gefunden.
+    const partFits = (part) => !part || !disp || authorNameKey(disp).includes(authorNameKey(part));
+    const partsFit = partFits(first) && partFits(last);
+    const effFirst = (partsFit ? first : null) ?? guessed.first;
+    const effLast = (partsFit ? last : null) ?? guessed.last;
     const effDisplay = disp || computeAuthorDisplay(effFirst, effLast);
     const effAbbr = normalizeStr(abbreviation);
 
@@ -1054,15 +1109,18 @@ action_time_year: row.action_time_year ?? null,
     const baseCols = `id, name, name_display, first_name, last_name,
                       published_titles, number_of_millionsellers, male_female, author_nationality, place_of_birth`;
 
+    // Ergänzt nur LEERE Namensfelder. Eine Autoren-Zeile gehört zu allen Büchern des
+    // Autors und wird beim Speichern eines einzelnen Buchs nie umbenannt; das geht
+    // nur auf der Autorenseite im Admin-Bereich.
     const mergeAuthor = async (row) => {
       if (!row?.id) return null;
       const { rows } = await db.query(
         `
         UPDATE public.authors
         SET
-          name_display = COALESCE($2, name_display),
-          first_name = COALESCE($3, first_name),
-          last_name = COALESCE($4, last_name),
+          name_display = COALESCE(NULLIF(btrim(name_display), ''), $2),
+          first_name = COALESCE(NULLIF(btrim(first_name), ''), CASE WHEN NULLIF(btrim(last_name), '') IS NULL THEN $3 END),
+          last_name = COALESCE(NULLIF(btrim(last_name), ''), $4),
           published_titles = COALESCE($5, published_titles),
 number_of_millionsellers = COALESCE($6, number_of_millionsellers),
 male_female = COALESCE($7, male_female),
@@ -1097,7 +1155,11 @@ place_of_birth = COALESCE($9, place_of_birth)
 
     if (authorUuid) {
       const row = await fetchById(authorUuid);
-      if (row) return mergeAuthor(row);
+      // Anderer Name als bei diesem Autor -> das Buch hat einen anderen Autor:
+      // unten nach Namen suchen bzw. neu anlegen, statt den Autor umzubenennen.
+      const rowName = normalizeStr(row?.name_display) || computeAuthorDisplay(row?.first_name, row?.last_name);
+      const renamed = !!disp && !!rowName && authorNameKey(disp) !== authorNameKey(rowName);
+      if (row && !renamed) return mergeAuthor(row);
     }
 
     
@@ -2592,6 +2654,7 @@ sub_genre_id: normalizeInt(body.sub_genre_id),
           ...(cols.has("purchase_price") && normalizePrice(body.purchase_price) != null
             ? { purchase_price: normalizePrice(body.purchase_price) }
             : {}),
+          ...applyPriceExtras({}, body, cols, { onlySet: true }),
           action_continent: normalizeInt(body.action_continent),
           action_country: normalizeStr(body.action_country),
           action_state: normalizeStr(body.action_state),
@@ -2957,6 +3020,7 @@ if (body.sub_genre_id !== undefined && cols.has("sub_genre_id")) {
       }
       if (body.edition_year !== undefined && cols.has("edition_year")) updates.edition_year = normalizeInt(body.edition_year);
       if (body.purchase_price !== undefined && cols.has("purchase_price")) updates.purchase_price = normalizePrice(body.purchase_price);
+      applyPriceExtras(updates, body, cols);
       if (body.action_continent !== undefined) updates.action_continent = normalizeInt(body.action_continent);
       if (body.action_country !== undefined) updates.action_country = normalizeStr(body.action_country);
       if (body.action_state !== undefined) updates.action_state = normalizeStr(body.action_state);
@@ -3311,6 +3375,7 @@ if (
       }
       if (body.edition_year !== undefined && cols.has("edition_year")) updates.edition_year = normalizeInt(body.edition_year);
       if (body.purchase_price !== undefined && cols.has("purchase_price")) updates.purchase_price = normalizePrice(body.purchase_price);
+      applyPriceExtras(updates, body, cols);
       if (body.action_continent !== undefined) updates.action_continent = normalizeInt(body.action_continent);
       if (body.action_country !== undefined) updates.action_country = normalizeStr(body.action_country);
       if (body.action_state !== undefined) updates.action_state = normalizeStr(body.action_state);
@@ -3389,7 +3454,8 @@ if (
           await client.query(`SELECT to_jsonb(b) AS j FROM public.books b WHERE b.id = $1::uuid`, [id])
         ).rows[0]?.j || {};
         const liveMissing = [];
-        if (cols.has("purchase_price") && (after.purchase_price === null || after.purchase_price === undefined)) liveMissing.push("price");
+        // Kaufpreis ODER Häkchen "Preis unbekannt" (dann entfällt im Live nur das Spiel "Paid")
+        if (cols.has("purchase_price") && (after.purchase_price === null || after.purchase_price === undefined) && !after.purchase_price_unknown) liveMissing.push("price");
         const yr = (x) => Number.isInteger(Number(x)) && Number(x) >= 1000 && Number(x) <= 2100;
         if (cols.has("edition_year") && !yr(after.edition_year)) liveMissing.push("edition_year");
         if (liveMissing.length) {
@@ -3398,7 +3464,7 @@ if (
           return res.status(400).json({
             error: "not_live_ready",
             fields: liveMissing,
-            message: `Noch nicht live-fähig, es fehlt: ${liveMissing.map((f) => (f === "price" ? "Preis" : "Ausgabe von")).join(", ")}.`,
+            message: `Noch nicht live-fähig, es fehlt: ${liveMissing.map((f) => (f === "price" ? "Preis (oder „Preis unbekannt“)" : "Ausgabe von")).join(", ")}.`,
           });
         }
         await client.query("COMMIT");
@@ -3750,6 +3816,7 @@ if ((patch.sub_genre_abbr ?? patch.subgenre_abbr) !== undefined) {
       }
       if (patch.edition_year !== undefined && cols.has("edition_year")) updates.edition_year = normalizeInt(patch.edition_year);
       if (patch.purchase_price !== undefined && cols.has("purchase_price")) updates.purchase_price = normalizePrice(patch.purchase_price);
+      applyPriceExtras(updates, patch, cols);
       if (patch.action_continent !== undefined) updates.action_continent = normalizeInt(patch.action_continent);
       if (patch.action_country !== undefined) updates.action_country = normalizeStr(patch.action_country);
       if (patch.action_state !== undefined) updates.action_state = normalizeStr(patch.action_state);

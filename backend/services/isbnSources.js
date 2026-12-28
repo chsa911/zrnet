@@ -144,6 +144,42 @@ async function fromDNB(n, ms = 4000) {
   return parseDnbRecord(await fetchText(url, ms));
 }
 
+// Ladenpreis aus dem DNB-Katalog (MARC 020 $c), z. B. "kart. : EUR 8.99 (DE), EUR 9.30 (AT)"
+// oder bei älteren Ausgaben "kart. : DM 9.80". Bevorzugt den deutschen Euro-Preis.
+function parseDnbPrice(text) {
+  const t = String(text || "");
+  const num = (x) => {
+    const n = Number(String(x).replace(",", "."));
+    return Number.isFinite(n) && n > 0 && n < 10000 ? Math.round(n * 100) / 100 : null;
+  };
+  let m = t.match(/EUR\s*(\d+(?:[.,]\d{1,2})?)\s*\(DE\)/i);
+  if (m && num(m[1]) != null) return { amount: num(m[1]), currency: "EUR" };
+  m = t.match(/(?:EUR|€)\s*(\d+(?:[.,]\d{1,2})?)(?!\s*\((?:AT|A|CH)\))/i);
+  if (m && num(m[1]) != null) return { amount: num(m[1]), currency: "EUR" };
+  m = t.match(/\bDM\s*(\d+(?:[.,]\d{1,2})?)/i);
+  if (m && num(m[1]) != null) return { amount: num(m[1]), currency: "DM" };
+  return null;
+}
+
+function priceFromDnbMarc(xml) {
+  // Abfrage mit maximumRecords=1: alles ab dem ersten <recordData> gehört zu diesem Datensatz
+  const rec = String(xml || "").split("<recordData>").slice(1)[0];
+  if (!rec) return null;
+  for (const f of rec.matchAll(/<datafield tag="020"[^>]*>([\s\S]*?)<\/datafield>/g)) {
+    const c = (f[1].match(/<subfield code="c">([\s\S]*?)<\/subfield>/) || [])[1];
+    const p = parseDnbPrice(c);
+    if (p) return p;
+  }
+  return null;
+}
+
+async function priceFromDNB(n, ms = 4000) {
+  const q = n.isbn13 || n.isbn10;
+  if (!q) return null;
+  const url = `https://services.dnb.de/sru/dnb?version=1.1&operation=searchRetrieve&recordSchema=MARC21-xml&maximumRecords=1&query=${encodeURIComponent(`num=${q}`)}`;
+  return priceFromDnbMarc(await fetchText(url, ms));
+}
+
 /* ------------------------------------------------------------------ */
 /* Verlagsabgleich                                                     */
 /* ------------------------------------------------------------------ */
@@ -288,5 +324,5 @@ function isbnVariants(...inputs) {
 module.exports = {
   isbnVariants,
   norm, splitTitle, cleanPerson, authorsFromResponsibility, cleanPublisher, pickDnbPublisher,
-  parseDnbRecord, fromDNB, editionYear, pnorm, findPublisher, resolvePublisher, isbnPublisherPrefix, guessPublisherByPrefix,
+  parseDnbRecord, fromDNB, editionYear, parseDnbPrice, priceFromDnbMarc, priceFromDNB, pnorm, findPublisher, resolvePublisher, isbnPublisherPrefix, guessPublisherByPrefix,
 };

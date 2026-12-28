@@ -405,6 +405,10 @@
             return res.status(404).json({ error: "book_not_found_for_cover", id });
           }
 
+          // Photo Studio im Live: frisches Foto sofort automatisch zuschneiden (im Hintergrund),
+          // die Live-Ansicht zeigt es, sobald der Vorschlag fertig ist.
+          if (liveState.mode === "studio") studioPropose(id, true);
+
           const v = Date.now();
           return res.json({
             ok: true,
@@ -973,9 +977,16 @@
         // Tryout: "new" = Warteschlange der fürs Live vorbereiteten Bücher (in_stock),
         //         "stock" = Bestand (in_progress, Cover schon ab): Buch wird per Barcode geladen,
         //         die Zuschauer sehen erst nur das Seitenbündel, dann wird das Cover aufgedeckt.
-        mode: "new",
+        //         "studio" = Photo Studio: das neueste Handy-Upload seit studioSince erscheint
+        //         sofort zugeschnitten, Seitenzahl wird per Knopf aufgedeckt.
+        // Nach Neustart/Deploy direkt im Photo Studio; Uploads ab Serverstart zählen
+        mode: "studio",
         stockBookId: null,
         stockRevealed: false,
+        studioSince: Date.now(), // ms; Uploads ab hier zählen im Photo Studio
+        studioPagesBookId: null, // Seitenzahl dieses Buchs ist aufgedeckt
+        prophecy: null, // "Will I read it?" – Zuschauer sagen voraus: { bookId, dur, at }
+        ai: null, // KI-Prognose: { bookId, revealed, at, data } – data geht erst nach dem Aufdecken raus
         coverFix: null, // Cover-Werkstatt im Live: { bookId, phase: "working"|"done", before, after, at }
         at: 0,
       };
@@ -992,9 +1003,36 @@
         mode: liveState.mode,
         stockBookId: liveState.stockBookId,
         stockRevealed: liveState.stockRevealed,
+        studioSince: liveState.studioSince,
+        studioPagesBookId: liveState.studioPagesBookId,
+        prophecy: liveState.prophecy,
+        // KI-Prognose: verdeckt nur "liegt bereit", Zahl und Gründe erst nach dem Aufdecken
+        ai: liveState.ai
+          ? {
+              bookId: liveState.ai.bookId,
+              ready: !!liveState.ai.data,
+              revealed: !!liveState.ai.revealed,
+              at: liveState.ai.at,
+              data: liveState.ai.revealed ? liveState.ai.data : null,
+            }
+          : null,
         coverFix: liveState.coverFix,
         at: liveState.at,
       });
+
+      // Photo Studio: Zuschnitt-Vorschlag im Hintergrund erzeugen (höchstens einmal gleichzeitig je Buch)
+      const studioBusy = new Set();
+      function studioPropose(id, force = false) {
+        if (studioBusy.has(id)) return;
+        studioBusy.add(id);
+        require("../services/coverCrop")
+          .propose(id, { force })
+          .catch((e) => console.error("[studio] auto-crop failed", id, e?.message || e))
+          .finally(() => {
+            studioBusy.delete(id);
+            liveState.at = Date.now();
+          });
+      }
 
       router.get("/live/state", (_req, res) => {
         res.setHeader("Cache-Control", "no-store");
@@ -1024,8 +1062,10 @@
             if (!text) {
               return res.status(422).json({ error: "no_story", message: "Zu diesem Buch gibt es keinen Kommentar." });
             }
+            // Live auf Englisch: Kommentar (deutsch notiert) übersetzt einblenden, sonst Original
+            const en = await require("../services/titleTranslate").toEnglish(text);
             liveState.storyBookId = bookId;
-            liveState.storyText = text;
+            liveState.storyText = en?.text || text;
           } catch (e) {
             console.error("POST /api/admin/live/reveal error", e);
             return res.status(500).json({ error: "live_reveal_failed" });
@@ -1049,15 +1089,29 @@
           ? req.body.segs.map((x) => String(x ?? "").trim().slice(0, 12)).filter(Boolean)
           : [];
         const target = Number(req.body?.target);
-        const dur = Math.min(45, Math.max(5, Number(req.body?.dur) || 15));
+        const dur = Math.min(30, Math.max(5, Number(req.body?.dur) || 15));
         if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
         if (segs.length < 4 || segs.length > 16) return res.status(400).json({ error: "segs_4_to_16" });
         if (!Number.isInteger(target) || target < 0 || target >= segs.length) {
           return res.status(400).json({ error: "invalid_target" });
         }
         const at = Date.now();
-        const kind = req.body?.kind === "year" ? "year" : "price";
-        liveState.roulette = { bookId, kind, segs, target, dur, jitter: Math.random() - 0.5, at };
+        // price = Flohmarkt-Kaufpreis ("Paid"), new = Neupreis, used = Online gebraucht (eBay), year = gedruckt
+        const kind = ["price", "new", "used", "year"].includes(req.body?.kind) ? req.body.kind : "price";
+        // Vergleich nach dem Stopp: fertige Anzeigetexte von der Steuerseite (nur was bekannt ist)
+        const cmp = req.body?.compare && typeof req.body.compare === "object" ? req.body.compare : null;
+        const clip = (x, n = 28) => (x == null || String(x).trim() === "" ? null : String(x).trim().slice(0, n));
+        const compare = cmp
+          ? {
+              new: clip(cmp.new),
+              newEuro: clip(cmp.newEuro),
+              used: clip(cmp.used),
+              usedCount: Number.isInteger(Number(cmp.usedCount)) ? Math.max(0, Math.min(999, Number(cmp.usedCount))) : null,
+              paid: clip(cmp.paid),
+              saved: Number.isFinite(Number(cmp.saved)) ? Math.max(0, Math.min(100, Math.round(Number(cmp.saved)))) : null,
+            }
+          : null;
+        liveState.roulette = { bookId, kind, segs, target, dur, jitter: Math.random() - 0.5, at, compare };
         liveState.at = at;
         return res.json(publicState());
       });
@@ -1072,6 +1126,61 @@
 
       // POST /api/admin/live/read  { bookId, minutes }  – Probelesen starten (Uhr im Live)
       //                           { stop: true }       – Probelesen beenden
+      // POST /api/admin/live/prophecy  { bookId, dur }  – "Will I read it?" Zuschauer tippen Lesen/Müll
+      //      /api/admin/live/prophecy  { stop: true }
+      // Bleibt stehen, bis die Entscheidung (Behalten/Müll) fällt oder gestoppt wird.
+      router.post("/live/prophecy", async (req, res) => {
+        if (req.body?.stop === true) {
+          liveState.prophecy = null;
+        } else {
+          const bookId = String(req.body?.bookId || "").trim().toLowerCase();
+          if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
+          const dur = Math.min(60, Math.max(5, Number(req.body?.dur) || 20));
+          liveState.prophecy = { bookId, dur, at: Date.now() };
+          liveState.roulette = null;
+          // Mit der Abstimmung legt sich auch die KI fest – verdeckt, auch für die Steuerung
+          if (liveState.ai?.bookId !== bookId) await prepareAi(req, bookId);
+        }
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      async function prepareAi(req, bookId) {
+        const pool = req.app.get("pgPool");
+        liveState.ai = { bookId, revealed: false, at: Date.now(), data: null };
+        if (!pool) return;
+        try {
+          const data = await require("../services/readPredict").getOrFreeze(pool, bookId);
+          if (liveState.ai?.bookId === bookId) liveState.ai.data = data || null;
+        } catch (e) {
+          console.error("[live] ai prediction failed", bookId, e?.message || e);
+        }
+      }
+
+      // POST /api/admin/live/ai  { bookId }  – KI-Prognose verdeckt festlegen (eingefroren je Buch)
+      //      /api/admin/live/ai  { reveal: true } – aufdecken (erst dann sehen Steuerung und Zuschauer sie)
+      //      /api/admin/live/ai  { stop: true }   – ausblenden
+      router.post("/live/ai", async (req, res) => {
+        const b = req.body || {};
+        if (b.stop === true) {
+          liveState.ai = null;
+        } else if (b.reveal === true) {
+          if (!liveState.ai?.data) return res.status(409).json({ error: "ai_not_ready", message: "Keine KI-Prognose bereit." });
+          liveState.ai.revealed = true;
+          liveState.ai.at = Date.now();
+        } else {
+          const bookId = String(b.bookId || "").trim().toLowerCase();
+          if (!UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
+          await prepareAi(req, bookId);
+          if (!liveState.ai?.data) {
+            liveState.at = Date.now();
+            return res.status(500).json({ error: "ai_failed", message: "KI-Prognose konnte nicht berechnet werden." });
+          }
+        }
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
       router.post("/live/read", (req, res) => {
         const b = req.body || {};
         if (b.stop) {
@@ -1103,6 +1212,7 @@
             SELECT b.id::text AS id, b.reading_status::text AS status,
               COALESCE(NULLIF(b.title_display, ''), NULLIF(b.title_keyword, '')) AS title,
               (SELECT a.name_display FROM public.authors a WHERE a.id = b.author_id) AS author,
+              (SELECT tt.title FROM public.book_title_translations tt WHERE tt.book_id = b.id AND tt.locale = 'en') AS title_en,
               (b.raw->'capture'->>'coverUploadedAt') AS uploaded_at,
               (SELECT ba.barcode FROM public.barcode_assignments ba
                 WHERE ba.book_id = b.id AND ba.freed_at IS NULL
@@ -1122,12 +1232,18 @@
             kind,
             bookId,
             title: r.title || null,
+            titleEn: r.title_en || null,
             author: r.author || null,
             cover: liveCover(r.id, v),
             barcode: kind === "keep" ? r.barcode || null : null,
             at: Date.now(),
           };
           if (liveState.reading?.bookId === bookId) liveState.reading = null;
+          // Prophezeiung bleibt als Auflösung in der Ergebnis-Einblendung sichtbar
+          if (liveState.prophecy?.bookId === bookId) {
+            liveState.result.prophecy = true;
+            liveState.prophecy = null;
+          }
           // Bestand: nach dem Urteil wartet die Ansicht auf das nächste Bündel
           if (liveState.stockBookId === bookId) {
             liveState.stockBookId = null;
@@ -1262,11 +1378,37 @@
         }
       });
 
-      // POST /api/admin/live/mode  { mode: "new"|"stock" }  – Tryout mit neuen Büchern oder Bestand
+      // POST /api/admin/live/studio/pages  { bookId, show }  – Photo Studio: Seitenzahl aufdecken
+      router.post("/live/studio/pages", (req, res) => {
+        const show = req.body?.show !== false;
+        const bookId = String(req.body?.bookId || "").trim().toLowerCase();
+        if (show && !UUID_RE.test(bookId)) return res.status(400).json({ error: "invalid_id" });
+        liveState.studioPagesBookId = show ? bookId : null;
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/studio/restart  – Photo Studio: wieder auf das nächste Upload warten
+      router.post("/live/studio/restart", (_req, res) => {
+        liveState.mode = "studio";
+        liveState.studioSince = Date.now();
+        liveState.studioPagesBookId = null;
+        liveState.prophecy = null;
+        liveState.ai = null;
+        liveState.result = null;
+        liveState.coverFix = null;
+        liveState.at = Date.now();
+        return res.json(publicState());
+      });
+
+      // POST /api/admin/live/mode  { mode: "new"|"stock"|"studio" }  – Tryout mit neuen Büchern oder Bestand
       router.post("/live/mode", (req, res) => {
-        const mode = req.body?.mode === "stock" ? "stock" : "new";
+        const mode = ["stock", "studio"].includes(req.body?.mode) ? req.body.mode : "new";
         if (mode !== liveState.mode) {
           liveState.mode = mode;
+          liveState.studioSince = mode === "studio" ? Date.now() : null;
+          liveState.studioPagesBookId = null;
+          liveState.coverFix = null;
           liveState.stockBookId = null;
           liveState.stockRevealed = false;
           liveState.reading = null;
@@ -1449,6 +1591,7 @@
         if (!pool) return res.status(500).json({ error: "pgPool missing" });
         const { UP, QUEUE, ORDER, params } = liveQueueSql();
         const stock = liveState.mode === "stock";
+        const studio = liveState.mode === "studio";
         const control = req.query.control === "1";
         try {
           const { rows } = await pool.query(
@@ -1475,20 +1618,102 @@
               to_jsonb(b)->>'year_first_published' AS year,
               to_jsonb(b)->>'edition_year' AS edition_year,
               to_jsonb(b)->>'purchase_price' AS purchase_price,
+              to_jsonb(b)->>'purchase_price_unknown' AS purchase_price_unknown,
+              to_jsonb(b)->>'new_price' AS new_price,
+              to_jsonb(b)->>'new_price_currency' AS new_price_currency,
+              to_jsonb(b)->>'new_price_source' AS new_price_source,
+              to_jsonb(b)->>'used_price_median' AS used_price_median,
+              to_jsonb(b)->>'used_price_count' AS used_price_count,
               b.comment,
               ${UP} AS uploaded_at
             FROM public.books b
             LEFT JOIN public.authors a ON a.id = b.author_id
             LEFT JOIN public.publishers p ON p.id = b.publisher_id
-            WHERE ${stock ? "b.id = $1::uuid" : `b.id = (SELECT b.id ${QUEUE} ORDER BY ${ORDER} LIMIT 1)`}
+            WHERE ${
+              stock
+                ? "b.id = $1::uuid"
+                : studio
+                ? `b.id = (SELECT b2.id FROM public.books b2
+                     WHERE (b2.raw->'capture'->>'coverUploadedAt') IS NOT NULL
+                       AND (b2.raw->'capture'->>'coverUploadedAt')::timestamptz >= to_timestamp($1::double precision / 1000)
+                     ORDER BY (b2.raw->'capture'->>'coverUploadedAt')::timestamptz DESC LIMIT 1)`
+                : `b.id = (SELECT b.id ${QUEUE} ORDER BY ${ORDER} LIMIT 1)`
+            }
             `,
-            stock ? [liveState.stockBookId || "00000000-0000-0000-0000-000000000000"] : params
+            stock
+              ? [liveState.stockBookId || "00000000-0000-0000-0000-000000000000"]
+              : studio
+              ? [liveState.studioSince || Date.now()]
+              : params
           );
           // count braucht den Später-Parameter nicht, Postgres verlangt aber alle $n
           const { rows: cnt } = stock
             ? await pool.query(`SELECT count(*)::int AS n FROM public.books b WHERE b.reading_status::text = 'in_progress'`)
             : await pool.query(`SELECT count(*)::int AS n ${QUEUE} AND (cardinality($${params.length}::text[]) >= 0)`, params);
           const r = rows[0];
+          // Live auf Englisch: fehlenden englischen Titel und Untertitel sofort übersetzen (DeepL,
+          // zwischengespeichert). Ohne DEEPL_API_KEY bleibt es beim Original.
+          if (r && !(stock && !liveState.stockRevealed && !control)) {
+            const tt = require("../services/titleTranslate");
+            const lang = String(r.original_language || r.language || "").toLowerCase();
+            if (r.title && !r.title_en && lang !== "en") {
+              const t = await tt.titleForLive(pool, r.id, r.title);
+              if (t) {
+                r.title_en = t.title;
+                r.title_en_kind = t.kind;
+              }
+            }
+            if (r.subtitle && lang !== "en") {
+              const st = await tt.toEnglish(r.subtitle);
+              r.subtitle_en = st?.text || null;
+            }
+          }
+          // Photo Studio: frisches Upload, Cover zugeschnitten (Vorschlag, nach "✔ Passt" das aktive)
+          if (studio) {
+            res.setHeader("Cache-Control", "no-store");
+            if (!r) return res.json({ book: null, remaining: 0, mode: "studio" });
+            const coverCrop = require("../services/coverCrop");
+            const ci = coverCrop.info(r.id);
+            if (!ci.state && ci.raw) studioPropose(r.id);
+            const pagesOpen = control || liveState.studioPagesBookId === r.id;
+            return res.json({
+              book: {
+                id: r.id,
+                title: r.title || null,
+                subtitle: r.subtitle || null,
+                subtitleEn: r.subtitle_en || null,
+                author: r.author || null,
+                publisher: r.publisher || null,
+                titleEn: r.title_en || null,
+                titleEnKind: r.title_en_kind || null,
+                language: r.language || null,
+                originalLanguage: r.original_language || null,
+                genre: r.genre || null,
+                pages: pagesOpen ? r.pages ?? null : null,
+                pagesKnown: r.pages != null,
+                cropState: ci.state || (ci.raw ? "working" : "no_photo"),
+                // nur für die Steuerseite (Moderationskarte), nie für die Live-Ansicht
+                ...(control
+                  ? {
+                      editionYear: r.edition_year || null,
+                      year: r.year || null,
+                      authorNationality: r.author_nationality || null,
+                      purchasePrice: r.purchase_price != null ? Number(r.purchase_price) : null,
+                      newPrice: r.new_price != null ? Number(r.new_price) : null,
+                      newPriceCurrency: r.new_price_currency || null,
+                      comment: r.comment || "",
+                    }
+                  : {}),
+                cover:
+                  ci.state === "accepted"
+                    ? liveCover(r.id, Date.parse(ci.at || 0) || 0)
+                    : ci.proposal || null,
+                uploadedAt: r.uploaded_at,
+              },
+              remaining: 0,
+              mode: "studio",
+            });
+          }
           // Bestand, noch verdeckt: die Live-Ansicht bekommt nur die Id (für Roulette/Probelesen),
           // nichts, was das Buch verrät. Die Steuerseite sieht alles.
           if (r && stock && !liveState.stockRevealed && !control) {
@@ -1503,6 +1728,7 @@
                   id: r.id,
                   title: r.title || null,
                   subtitle: r.subtitle || null,
+                  subtitleEn: r.subtitle_en || null,
                   author: r.author || null,
                   publisher: r.publisher || null,
                   pages: r.pages ?? null,
@@ -1520,7 +1746,16 @@
                   barcode: stock ? r.barcode || null : null,
                   // Kommentar und Kaufpreis nur für die Steuerseite, nie für die Live-Ansicht
                   ...(req.query.control === "1"
-                    ? { comment: r.comment || "", purchasePrice: r.purchase_price != null ? Number(r.purchase_price) : null }
+                    ? {
+                        comment: r.comment || "",
+                        purchasePrice: r.purchase_price != null ? Number(r.purchase_price) : null,
+                        purchasePriceUnknown: r.purchase_price_unknown === "true",
+                        newPrice: r.new_price != null ? Number(r.new_price) : null,
+                        newPriceCurrency: r.new_price_currency || null,
+                        newPriceSource: r.new_price_source || null,
+                        usedPrice: r.used_price_median != null ? Number(r.used_price_median) : null,
+                        usedCount: r.used_price_count != null ? Number(r.used_price_count) : null,
+                      }
                     : {}),
                   uploadedAt: r.uploaded_at,
                   cover: liveCover(r.id, v),

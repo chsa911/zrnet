@@ -29,11 +29,14 @@
 //        GET  /api/barcodes/preview-barcode       ?width=  (Vorschau, vergibt nichts)
 //        POST /api/admin/books/:id/register       { width_cm }  (Behalten: Barcode vergeben)
 //        PATCH /api/books/:id                     { reading_status: "abandoned" } (wie der Abandoned-Knopf)
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { apiUrl } from "../api/apiRoot";
-import { registerExistingBook, updateBook } from "../api/books";
+import { getBook, registerExistingBook, saveTitleTranslations, updateBook } from "../api/books";
 import { previewBarcode } from "../api/barcodes";
 import CoverCropEditor from "../components/CoverCropEditor";
+import LiveNavRow from "../components/LiveNavRow";
+import { priceValues, yearValues } from "../utils/rouletteWheels";
+import { PAGE_NUM_POSITIONS, PAGE_NUM_POS_HELP } from "../utils/pageNumPos";
 
 const POLL_MS = 5_000;
 const MAX_RUNTIME_MS = 4 * 60 * 60_000;
@@ -60,6 +63,40 @@ const ROULETTE_TYPES = {
   "Rarität": [1, 2, 3, 5, 8, 10, 15, 20],
 };
 const euro = (n) => (Number.isInteger(n) ? `€${n}` : `€${n.toFixed(2)}`);
+const dm = (n) => `DM ${n.toFixed(2)}`;
+const DM_PER_EURO = 1.95583;
+// Neupreis-Scheiben (Ladenpreise) – nach Höhe des echten Preises gewählt
+const NEW_WHEELS = {
+  EUR: [
+    [4.99, 6.99, 7.99, 8.99, 9.99, 10.99, 12, 14.99],
+    [9.99, 12, 14.99, 16.99, 19.99, 22, 24.99, 29.99],
+    [16.99, 19.99, 22, 24.99, 28, 32, 38, 45],
+  ],
+  DM: [
+    [5.8, 7.8, 9.8, 12.8, 14.8, 16.8, 19.8, 24.8],
+    [14.8, 19.8, 24.8, 29.8, 34, 39.8, 44, 49.8],
+    [29.8, 39.8, 44, 48, 58, 68, 78, 98],
+  ],
+};
+const USED_WHEEL = [0.5, 1, 2, 3, 4, 5, 7, 10, 15];
+const MIN_OFFERS = 3;
+function newWheelFor(price, currency) {
+  const sets = NEW_WHEELS[currency === "DM" ? "DM" : "EUR"];
+  if (price == null) return sets[0];
+  return sets.find((w) => price <= w[w.length - 1]) || sets[sets.length - 1];
+}
+function buildValueWheel(vals0, price, fmt) {
+  const vals = vals0.slice();
+  if (price != null && !vals.includes(price)) {
+    let best = 0;
+    vals.forEach((v, i) => {
+      if (Math.abs(v - price) < Math.abs(vals[best] - price)) best = i;
+    });
+    vals[best] = price;
+  }
+  const sorted = [...new Set(vals)].sort((a, b) => a - b);
+  return { segs: sorted.map(fmt), target: price == null ? -1 : sorted.indexOf(price) };
+}
 const parseEuro = (s) => {
   const t = String(s ?? "").trim().replace(/[€\s]/g, "").replace(",", ".");
   const n = t ? Number(t) : NaN;
@@ -95,6 +132,18 @@ function buildYearWheel(year) {
   return { segs: years.map(String), target: years.indexOf(y) };
 }
 
+// Felder mit plausiblen, zufällig gemischten Alternativen (utils/rouletteWheels.js)
+function mixWheel(kind, value, currency) {
+  if (kind === "year") {
+    const r = yearValues(value);
+    return { segs: r.values.map(String), target: r.target };
+  }
+  const grid = kind === "new" ? (currency === "DM" ? "newDM" : "newEUR") : "paid";
+  const fmt = kind === "new" && currency === "DM" ? dm : euro;
+  const r = priceValues(value, grid);
+  return { segs: r.values.map(fmt), target: r.target };
+}
+
 function berlinDate(offsetDays = 0) {
   const d = new Date(Date.now() + offsetDays * 86_400_000);
   return d.toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" }); // YYYY-MM-DD
@@ -110,7 +159,7 @@ export default function LiveControlPage() {
   const [rPrice, setRPrice] = useState("");
   const [rType, setRType] = useState("Taschenbuch");
   const [rDur, setRDur] = useState(15);
-  const [rKind, setRKind] = useState("price"); // price | year
+  const [rKind, setRKind] = useState("price"); // price (Paid) | new | used | year
   const [rYear, setRYear] = useState("");
   const [winner, setWinner] = useState("");
   const [readMin, setReadMin] = useState(5);
@@ -146,6 +195,7 @@ export default function LiveControlPage() {
 
   const book = cur?.book || null;
   const stock = (st?.mode || cur?.mode) === "stock";
+  const studio = (st?.mode || cur?.mode) === "studio";
   const yearShown = !!(book && st?.yearBookId === book.id);
   const storyShown = !!(book && st?.storyBookId === book.id);
   const comment = String(book?.comment || "").trim();
@@ -161,21 +211,56 @@ export default function LiveControlPage() {
     setRType(typeForPrice(p));
     // Jahres-Roulette rät das Jahr dieses Exemplars ("Ausgabe von"), sonst Ersterscheinung
     setRYear(String(book?.editionYear || book?.year || ""));
+    // Kaufpreis unbekannt -> "Paid" entfällt, das nächste Spiel mit echtem Wert vorwählen
+    if (book) {
+      setRKind(
+        p != null || !book.purchasePriceUnknown
+          ? "price"
+          : book.newPrice != null
+          ? "new"
+          : book.usedPrice != null && (book.usedCount || 0) >= MIN_OFFERS
+          ? "used"
+          : "year"
+      );
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book?.id]);
 
   const rPriceN = parseEuro(rPrice);
-  const wheel = rKind === "year" ? buildYearWheel(rYear) : buildWheel(rType, rPriceN);
+  const newCur = book?.newPriceCurrency === "DM" ? "DM" : "EUR";
+  const newP = book?.newPrice ?? null;
+  const usedOk = book?.usedPrice != null && (book?.usedCount || 0) >= MIN_OFFERS;
+  const usedP = usedOk ? book.usedPrice : null;
+  // Bei jedem Dreh (und auf Knopfdruck) neu gemischt; gleiche Werte bleiben stabil, solange nichts geändert wird
+  const [mix, setMix] = useState(0);
+  const wheelValue = rKind === "year" ? Number(rYear) : rKind === "new" ? newP : rKind === "used" ? usedP : rPriceN;
+  const wheel = useMemo(
+    () => (wheelValue == null || !Number.isFinite(wheelValue) ? { segs: [], target: -1 } : mixWheel(rKind, wheelValue, newCur)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rKind, wheelValue, newCur, mix, book?.id]
+  );
+  // Dreier-Vergleich für die Live-Ansicht nach dem Stopp (nur bekannte Werte)
+  const paidKnown = rPriceN != null && !(book?.purchasePriceUnknown && !String(rPrice).trim());
+  const newEuro = newP == null ? null : newCur === "DM" ? Math.round((newP / DM_PER_EURO) * 100) / 100 : newP;
+  const compare = {
+    new: newP == null ? null : newCur === "DM" ? dm(newP) : euro(newP),
+    newEuro: newP != null && newCur === "DM" ? `≈ ${euro(newEuro)}` : null,
+    used: usedP == null ? null : `~${euro(usedP)}`,
+    usedCount: usedOk ? book.usedCount : null,
+    paid: paidKnown ? euro(rPriceN) : null,
+    saved: paidKnown && newEuro ? Math.max(0, Math.round((1 - rPriceN / newEuro) * 100)) : null,
+  };
   const rouletteOn = !!(book && st?.roulette && st.roulette.bookId === book.id);
   const spinRoulette = () =>
-    run(async () =>
+    run(async () => {
       setSt(
         await api("/admin/live/roulette", {
           method: "POST",
-          body: { bookId: book.id, kind: rKind, segs: wheel.segs, target: wheel.target, dur: rDur },
+          body: { bookId: book.id, kind: rKind, segs: wheel.segs, target: wheel.target, dur: rDur, compare },
         })
-      )
-    );
+      );
+      setMix((m) => m + 1); // nächster Dreh mit neuen Alternativen
+    });
   const celebrate = () =>
     run(async () => {
       setSt(await api("/admin/live/celebrate", { method: "POST", body: { name: winner } }));
@@ -250,6 +335,142 @@ export default function LiveControlPage() {
   // letztes Ergebnis (Barcode zum Aufschreiben) 15 Minuten lang oben anzeigen
   const lastKeep = st?.result?.kind === "keep" && Date.now() - st.result.at < 15 * 60_000 ? st.result : null;
 
+  // Nach dem Barcode: letztes Wort S. 75, letztes Wort im Buch, Position der Seitenzahl
+  const finId = lastKeep?.bookId || null;
+  const [fin, setFin] = useState(null);
+  const [finMsg, setFinMsg] = useState("");
+  useEffect(() => {
+    setFin(null);
+    setFinMsg("");
+    if (!finId) return;
+    let alive = true;
+    getBook(finId)
+      .then((b) => {
+        if (!alive) return;
+        setFin({
+          last_word_p75: b?.last_word_p75 || "",
+          last_word: b?.last_word || "",
+          page_num_pos: String(b?.page_num_pos || "").toLowerCase() || "ur",
+          saved: Boolean(b?.last_word && b?.page_num_pos),
+        });
+      })
+      .catch((e) => alive && setFinMsg(e?.message || "Buch konnte nicht geladen werden"));
+    return () => {
+      alive = false;
+    };
+  }, [finId]);
+  const saveFin = () =>
+    run(async () => {
+      setFinMsg("");
+      const payload = {
+        last_word_p75: String(fin.last_word_p75 || "").trim() || null,
+        last_word: String(fin.last_word || "").trim() || null,
+        page_num_pos: String(fin.page_num_pos || "").trim() || null,
+      };
+      await updateBook(finId, payload);
+      setFin((f) => ({ ...f, saved: true }));
+      setFinMsg("✔ Gespeichert");
+    });
+  // Englischen Titel (was die Zuschauer sehen) korrigieren – gespeichert als eigene Übersetzung,
+  // die automatische DeepL-Übersetzung überschreibt sie danach nicht mehr.
+  const [enEdit, setEnEdit] = useState(null); // { id, value } während der Bearbeitung
+  const [enMsg, setEnMsg] = useState("");
+  useEffect(() => {
+    setEnEdit(null);
+    setEnMsg("");
+  }, [book?.id]);
+  const saveEn = () =>
+    run(async () => {
+      const title = String(enEdit?.value || "").trim();
+      if (!title) throw new Error("Englischer Titel ist leer.");
+      await saveTitleTranslations(enEdit.id, { translations: { en: { title, kind: "free", note: "live" } } });
+      setEnEdit(null);
+      setEnMsg("✔ Englischer Titel gespeichert");
+      await refresh();
+    });
+  const enBlock = book ? (
+    <div className="zr-lc__en">
+      <div className="zr-lc__label">🇬🇧 English title (sehen die Zuschauer)</div>
+      {enEdit && enEdit.id === book.id ? (
+        <>
+          <input
+            className="zr-lc__enInput"
+            value={enEdit.value}
+            autoFocus
+            onChange={(e) => setEnEdit({ id: book.id, value: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") saveEn();
+              if (e.key === "Escape") setEnEdit(null);
+            }}
+          />
+          <div className="zr-lc__row">
+            <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={saveEn} disabled={busy}>
+              Speichern
+            </button>
+            <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setEnEdit(null)} disabled={busy}>
+              Abbrechen
+            </button>
+          </div>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="zr-lc__enShow"
+          title="Antippen zum Korrigieren"
+          onClick={() => setEnEdit({ id: book.id, value: book.titleEn || book.title || "" })}
+        >
+          {book.titleEn || book.title || "—"} <span>✎</span>
+        </button>
+      )}
+      {enMsg ? <div className="zr-lc__hint">{enMsg}</div> : null}
+    </div>
+  ) : null;
+
+  const finBlock =
+    finId && fin ? (
+      <div className="zr-lc__fin">
+        <div className="zr-lc__label">📖 Nach dem Barcode: {lastKeep.title}</div>
+        <div className="zr-lc__row">
+          <label className="zr-lc__field">
+            Letztes Wort S. 75
+            <input
+              value={fin.last_word_p75}
+              placeholder="leer, wenn keine S. 75"
+              onChange={(e) => setFin((f) => ({ ...f, last_word_p75: e.target.value, saved: false }))}
+            />
+          </label>
+          <label className="zr-lc__field">
+            Letztes Wort im Buch
+            <input
+              value={fin.last_word}
+              placeholder="00 = kein Text"
+              onChange={(e) => setFin((f) => ({ ...f, last_word: e.target.value, saved: false }))}
+            />
+          </label>
+          <label className="zr-lc__field" title={PAGE_NUM_POS_HELP}>
+            Position Seitenzahl
+            <select
+              value={fin.page_num_pos}
+              onChange={(e) => setFin((f) => ({ ...f, page_num_pos: e.target.value, saved: false }))}
+            >
+              <option value="">– wählen –</option>
+              {PAGE_NUM_POSITIONS.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.value} – {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={saveFin} disabled={busy}>
+          {fin.saved ? "✔ Gespeichert – erneut speichern" : "Speichern"}
+        </button>
+        {finMsg ? <div className="zr-lc__hint">{finMsg}</div> : null}
+      </div>
+    ) : finMsg ? (
+      <div className="zr-lc__err">{finMsg}</div>
+    ) : null;
+
   const later = () => run(async () => setSt(await api("/admin/live/later", { method: "POST", body: { bookId: book.id } })));
   // Tryout-Modus: neue Bücher (Kiste) oder Bestand (Seitenbündel per Barcode)
   const [code, setCode] = useState("");
@@ -273,24 +494,26 @@ export default function LiveControlPage() {
   const [cropErr, setCropErr] = useState("");
   const [cropEdit, setCropEdit] = useState(false);
   const [cropBusy, setCropBusy] = useState(false);
-  const stockId = stock && book?.id ? book.id : null;
+  const cropId = (stock || studio) && book?.id ? book.id : null;
+  const cropState = studio ? book?.cropState || null : null;
   useEffect(() => {
     setCrop(null);
     setCropErr("");
     setCropEdit(false);
-    if (!stockId) return;
+    if (!cropId) return;
     let alive = true;
-    api(`/admin/covers/crop/${stockId}`)
+    api(`/admin/covers/crop/${cropId}`)
       .then((j) => alive && setCrop(j))
       .catch((e) => alive && setCropErr(e.message));
     return () => {
       alive = false;
     };
-  }, [stockId]);
+    // Photo Studio: neu laden, sobald der automatische Zuschnitt fertig ist
+  }, [cropId, cropState]);
   const cropAccept = async (quad, rot) => {
     setCropBusy(true);
     try {
-      const j = await api(`/admin/covers/crop/${stockId}/accept`, { method: "POST", body: quad ? { quad, rot } : {} });
+      const j = await api(`/admin/covers/crop/${cropId}/accept`, { method: "POST", body: quad ? { quad, rot } : {} });
       setCrop(j);
       setCropEdit(false);
     } catch (e) {
@@ -302,7 +525,7 @@ export default function LiveControlPage() {
   const cropAuto = async () => {
     setCropBusy(true);
     try {
-      setCrop(await api(`/admin/covers/crop/${stockId}/propose`, { method: "POST" }));
+      setCrop(await api(`/admin/covers/crop/${cropId}/propose`, { method: "POST" }));
     } catch (e) {
       setCropErr(e.message);
     } finally {
@@ -311,81 +534,27 @@ export default function LiveControlPage() {
   };
   const cropStartEdit = async () => {
     setCropEdit(true);
-    if (st?.stockRevealed) {
+    // Live sichtbar (Bestand aufgedeckt oder Photo Studio): Zuschauer sehen Vorher -> Nachher
+    if (st?.stockRevealed || studio) {
       try {
-        setSt(await api("/admin/live/coverfix", { method: "POST", body: { bookId: stockId } }));
+        setSt(await api("/admin/live/coverfix", { method: "POST", body: { bookId: cropId } }));
       } catch {}
     }
   };
   const cropCancel = async () => {
     setCropEdit(false);
-    if (st?.coverFix?.bookId === stockId && st.coverFix.phase === "working") {
+    if (st?.coverFix?.bookId === cropId && st.coverFix.phase === "working") {
       try {
         setSt(await api("/admin/live/coverfix", { method: "POST", body: { stop: true } }));
       } catch {}
     }
   };
-  const revealStock = (show) =>
-    run(async () => setSt(await api("/admin/live/stock/reveal", { method: "POST", body: { show } })));
-  const stay = () =>
-    run(async () => setSt(await api("/admin/live/result", { method: "POST", body: { bookId: book.id, kind: "stay" } })));
-  const resetLater = () => run(async () => setSt(await api("/admin/live/later", { method: "POST", body: { reset: true } })));
-
-  const setSince = (since) =>
-    run(async () => setSt(await api("/admin/live/queue", { method: "POST", body: { since } })));
-
-  return (
-    <main className="zr-lc">
-      <style>{CSS}</style>
-      {lastKeep ? (
-        <div className="zr-lc__code">
-          Aufs Buch schreiben: <b>{lastKeep.barcode || "?"}</b>
-          <small>{lastKeep.title}</small>
-        </div>
-      ) : null}
-      <div className="zr-lc__head">
-        <span>Live-Steuerung</span>
-        <button type="button" className="zr-lc__ghost" onClick={refresh} disabled={busy}>
-          ↻
-        </button>
-      </div>
-
-      <div className="zr-lc__tabs zr-lc__mode">
-        <button type="button" className={!stock ? "is-on" : ""} onClick={() => setMode("new")} disabled={busy}>
-          Neue Bücher (Kiste)
-        </button>
-        <button type="button" className={stock ? "is-on" : ""} onClick={() => setMode("stock")} disabled={busy}>
-          Bestand (Barcode)
-        </button>
-      </div>
-
-      {stock ? (
-        <div className="zr-lc__stock">
-          <div className="zr-lc__row">
-            <label className="zr-lc__field">
-              Barcode vom Seitenbündel
-              <input
-                value={code}
-                placeholder="z. B. gk217"
-                autoCapitalize="none"
-                autoCorrect="off"
-                maxLength={32}
-                onChange={(e) => setCode(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && code.trim()) loadStock();
-                }}
-              />
-            </label>
-            <button type="button" className="zr-lc__btn zr-lc__btn--read" onClick={loadStock} disabled={busy || !code.trim()}>
-              Laden
-            </button>
-          </div>
-          {loadMsg ? <div className="zr-lc__hint">{loadMsg}</div> : null}
-          {book ? (
-            <div className="zr-lc__crop">
+  const cropPanel = (
+    <div className="zr-lc__crop">
               <div className="zr-lc__label">🖼 Cover-Check</div>
               {cropErr ? <div className="zr-lc__err">{cropErr}</div> : null}
               {!crop && !cropErr ? <div className="zr-lc__hint">Erkenne Cover … (1–2 s)</div> : null}
+      {crop && !crop.raw ? <div className="zr-lc__hint">Noch kein Foto.</div> : null}
               {crop && cropEdit ? (
                 <CoverCropEditor
                   src={crop.raw}
@@ -415,13 +584,517 @@ export default function LiveControlPage() {
                       ✎ Korrigieren
                     </button>
                     <div className="zr-lc__hint">
-                      {st?.stockRevealed ? "Korrektur läuft im Live als Vorher → Nachher." : "Vor dem Aufdecken: Zuschauer sehen nichts."}
+                      {st?.stockRevealed || studio ? "Korrektur läuft im Live als Vorher → Nachher." : "Vor dem Aufdecken: Zuschauer sehen nichts."}
                     </div>
                   </div>
                 </div>
               ) : null}
             </div>
-          ) : null}
+  );
+  // "Will I read it?" – Zuschauer sagen voraus, bis die Entscheidung fällt
+  const [pDur, setPDur] = useState(20);
+  const prophecyOn = !!(book && st?.prophecy && st.prophecy.bookId === book.id);
+  const startProphecy = () =>
+    run(async () => setSt(await api("/admin/live/prophecy", { method: "POST", body: { bookId: book.id, dur: pDur } })));
+  const stopProphecy = () => run(async () => setSt(await api("/admin/live/prophecy", { method: "POST", body: { stop: true } })));
+  // KI-Prognose: verdeckt festlegen, dann aufdecken – vorher sieht auch die Steuerung nichts
+  const aiOn = !!(book && st?.ai && st.ai.bookId === book.id);
+  const aiData = aiOn ? st.ai.data : null;
+  const prepareAi = () => run(async () => setSt(await api("/admin/live/ai", { method: "POST", body: { bookId: book.id } })));
+  const revealAi = () => run(async () => setSt(await api("/admin/live/ai", { method: "POST", body: { reveal: true } })));
+  const hideAi = () => run(async () => setSt(await api("/admin/live/ai", { method: "POST", body: { stop: true } })));
+  const aiBlock = book ? (
+    <div className="zr-lc__ai">
+      <div className="zr-lc__label">🤖 KI-Prognose</div>
+      {!aiOn ? (
+        <>
+          <div className="zr-lc__hint">Startet automatisch mit der Prophezeiung. Bleibt verdeckt – auch für dich.</div>
+          <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={prepareAi} disabled={busy}>
+            🤖 Verdeckt festlegen
+          </button>
+        </>
+      ) : !st.ai.revealed ? (
+        <>
+          <div className="zr-lc__hint">
+            {st.ai.ready ? "Prognose liegt bereit 🔒 – erst aufdecken, wenn der Chat getippt hat." : "Prognose wird berechnet …"}
+          </div>
+          <button type="button" className="zr-lc__btn zr-lc__btn--read" onClick={revealAi} disabled={busy || !st.ai.ready}>
+            🤖 Aufdecken
+          </button>
+        </>
+      ) : aiData ? (
+        <>
+          <div className="zr-lc__aiVerdict">
+            {aiData.verdict === "READ IT" ? "📖" : "🗑️"} {aiData.percent} % {aiData.verdict} · {aiData.confidence}
+          </div>
+          <ul className="zr-lc__aiWhy">
+            {(aiData.reasons || []).map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+          <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={hideAi} disabled={busy}>
+            Ausblenden
+          </button>
+        </>
+      ) : null}
+    </div>
+  ) : null;
+  const prophecyBlock = book ? (
+    <div className="zr-lc__mod">
+      <div className="zr-lc__label">🔮 Prophezeiung: „Will I read it?“</div>
+      <div className="zr-lc__hint">Zuschauer tippen READ IT oder TRASH IT. Bleibt stehen, bis du entscheidest.</div>
+      <div className="zr-lc__tabs" role="group" aria-label="Tippzeit">
+        {[10, 15, 20, 30].map((sec) => (
+          <button key={sec} type="button" className={pDur === sec ? "is-on" : undefined} onClick={() => setPDur(sec)}>
+            {sec} s
+          </button>
+        ))}
+      </div>
+      <div className="zr-lc__row">
+        <button type="button" className="zr-lc__btn zr-lc__btn--read" onClick={startProphecy} disabled={busy}>
+          {prophecyOn ? "🔮 Neu starten" : "🔮 Vorhersage starten"}
+        </button>
+        {prophecyOn ? (
+          <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={stopProphecy} disabled={busy}>
+            Ausblenden
+          </button>
+        ) : null}
+      </div>
+      {aiBlock}
+    </div>
+  ) : null;
+  // Müll: abandoned (Kiste und Photo Studio)
+  const trashBlock = book ? (
+    confirmTrash ? (
+      <div className="zr-lc__row">
+        <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={trash} disabled={busy}>
+          Ja, in den Müll
+        </button>
+        <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setConfirmTrash(false)} disabled={busy}>
+          Abbrechen
+        </button>
+      </div>
+    ) : (
+      <button type="button" className="zr-lc__btn zr-lc__btn--trash" onClick={() => setConfirmTrash(true)} disabled={busy}>
+        🗑 Schlecht → Müll (abandoned)
+      </button>
+    )
+  ) : null;
+
+  // Behalten: Cover ab -> Breite -> Barcode (Kiste und Photo Studio)
+  const keepBlock = book ? (
+            <div className="zr-lc__good">
+              <b>✔ Behalten:</b> Cover ab, Seitenbündel messen ({book.pages ?? "?"} Seiten), Breite eintippen.
+              <div className="zr-lc__row">
+                <label className="zr-lc__field">
+                  Breite cm
+                  <input
+                    value={width}
+                    inputMode="decimal"
+                    placeholder="z. B. 2,4"
+                    maxLength={5}
+                    onChange={(e) => setWidth(String(e.target.value || "").replace(/[^\d,.]/g, ""))}
+                  />
+                </label>
+                <div className="zr-lc__prev">
+                  {widthN == null ? "" : !preview ? "Prüfe …" : preview.err ? <span className="zr-lc__err">{preview.err}</span> : (
+                    <>
+                      Barcode wird <b>{preview.candidate}</b>
+                    </>
+                  )}
+                </div>
+              </div>
+              {confirmKeep ? (
+                <div className="zr-lc__row">
+                  <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={keep} disabled={busy || !preview?.candidate}>
+                    Ja, Barcode vergeben
+                  </button>
+                  <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setConfirmKeep(false)} disabled={busy}>
+                    Abbrechen
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="zr-lc__btn zr-lc__btn--keep"
+                  onClick={() => setConfirmKeep(true)}
+                  disabled={busy || !preview?.candidate}
+                >
+                  ✔ Behalten → Barcode
+                </button>
+              )}
+            </div>
+  ) : null;
+
+  // Photo Studio, ein Buch von vorn bis hinten: Daten prüfen, Preise/Jahr verdeckt eingeben
+  // und sofort raten lassen, am Ende Cover ab -> Breite -> Barcode.
+  const studioId = studio && book?.id ? book.id : null;
+  const [sd, setSd] = useState(null); // Formular: Daten + verdeckte Werte
+  const [sdMsg, setSdMsg] = useState("");
+  const [sDur, setSDur] = useState(15);
+  useEffect(() => {
+    setSd(null);
+    setSdMsg("");
+    if (!studioId) return;
+    let alive = true;
+    getBook(studioId)
+      .then((b) => {
+        if (!alive) return;
+        const money = (n) => (n == null ? "" : String(n).replace(".", ","));
+        setSd({
+          title_display: b.title_display || "",
+          author_firstname: b.author_firstname || "",
+          author_lastname: b.author_lastname || "",
+          publisher_name_display: b.publisher_name_display || "",
+          pages: b.pages != null ? String(b.pages) : "",
+          purchase_price: money(b.purchase_price),
+          purchase_price_unknown: !!b.purchase_price_unknown,
+          new_price: money(b.new_price),
+          new_price_currency: b.new_price_currency || "EUR",
+          edition_year: b.edition_year ? String(b.edition_year) : b.year_first_published ? String(b.year_first_published) : "",
+          year_first_published: b.year_first_published ? String(b.year_first_published) : "",
+        });
+      })
+      .catch((e) => alive && setSdMsg(e?.message || "Buch nicht geladen"));
+    return () => {
+      alive = false;
+    };
+  }, [studioId]);
+  const sdSet = (k, v) => setSd((x) => ({ ...x, [k]: v }));
+  const saveStudio = async (payload, okMsg) => {
+    await updateBook(studioId, payload);
+    setSdMsg(okMsg);
+    await refresh();
+  };
+  const saveData = () =>
+    run(async () =>
+      saveStudio(
+        {
+          title_display: sd.title_display.trim(),
+          author_firstname: sd.author_firstname.trim(),
+          author_lastname: sd.author_lastname.trim(),
+          publisher_name_display: sd.publisher_name_display.trim(),
+          ...(sd.pages.trim() ? { pages: Number(sd.pages) } : {}),
+          ...(sd.year_first_published.trim() ? { year_first_published: Number(sd.year_first_published) } : {}),
+        },
+        "Daten gespeichert ✔"
+      )
+    );
+  // Verdeckt eingeben -> speichern -> Rad dreht sofort (Ratezeit sDur)
+  const spinStudio = (kind) =>
+    run(async () => {
+      const paid = parseEuro(sd.purchase_price);
+      const np = parseEuro(sd.new_price);
+      const npCur = sd.new_price_currency === "DM" ? "DM" : "EUR";
+      const yr = Number(sd.edition_year);
+      const payload = {};
+      if (kind === "price") {
+        if (paid == null) throw new Error("Kaufpreis eingeben (z. B. 0,50)");
+        payload.purchase_price = paid;
+      }
+      if (kind === "new") {
+        if (np == null) throw new Error("Neupreis eingeben (z. B. 9,99)");
+        Object.assign(payload, { new_price: np, new_price_currency: npCur, new_price_source: "book" });
+      }
+      if (kind === "year") {
+        if (!Number.isInteger(yr) || yr < 1450 || yr > new Date().getFullYear()) throw new Error("Jahr eingeben (z. B. 1987)");
+        payload.edition_year = yr;
+      }
+      await updateBook(studioId, payload);
+      const w = mixWheel(kind, kind === "year" ? yr : kind === "new" ? np : paid, npCur);
+      const npEuro = np == null ? null : npCur === "DM" ? Math.round((np / DM_PER_EURO) * 100) / 100 : np;
+      const cmp = {
+        new: np == null ? null : npCur === "DM" ? dm(np) : euro(np),
+        newEuro: np != null && npCur === "DM" ? `≈ ${euro(npEuro)}` : null,
+        used: book?.usedPrice != null && (book?.usedCount || 0) >= MIN_OFFERS ? `~${euro(book.usedPrice)}` : null,
+        usedCount: (book?.usedCount || 0) >= MIN_OFFERS ? book.usedCount : null,
+        // Flohmarktpreis erst im Vergleich zeigen, wenn er schon geraten wurde oder gerade dran ist
+        paid: paid != null && (kind === "price" || sd.paidDone) ? euro(paid) : null,
+        saved: paid != null && npEuro && (kind === "price" || sd.paidDone) ? Math.max(0, Math.round((1 - paid / npEuro) * 100)) : null,
+      };
+      if (kind === "price") sdSet("paidDone", true);
+      setSt(
+        await api("/admin/live/roulette", {
+          method: "POST",
+          body: { bookId: studioId, kind, segs: w.segs, target: w.target, dur: sDur, compare: kind === "year" ? null : cmp },
+        })
+      );
+      setSdMsg(`🎰 Rad dreht ${sDur} s – Zuschauer raten`);
+      await refresh();
+    });
+  const studioRoulOn = !!(studioId && st?.roulette && st.roulette.bookId === studioId);
+
+  // Das Live läuft auf Englisch: Aufhänger zum Vorlesen auf Englisch, Hinweise für dich in Klammern
+  const LANG_EN = { de: "German", en: "English", fr: "French", es: "Spanish", it: "Italian", sv: "Swedish", nl: "Dutch", ru: "Russian", ja: "Japanese", da: "Danish", no: "Norwegian", pl: "Polish", pt: "Portuguese" };
+  const moderation = (() => {
+    if (!studio || !book) return [];
+    const b = book;
+    const t = [];
+    if (!b.title) t.push("“This one just came from the flea market – let’s see what it is!” (ISBN-Lookup läuft am Handy)");
+    t.push(
+      b.pages != null
+        ? `“How many pages? Thick or thin – drop your guess!” Hint: “more than ${Math.round(b.pages / 100) * 100 || 100}?” (es sind ${b.pages}, dann 🔢 aufdecken)`
+        : "(Seitenzahl fehlt noch – beim Upload erfassen, dann raten lassen)"
+    );
+    if (b.author) t.push(`“Anyone know ${b.author}? Read anything by them?”${b.authorNationality ? ` (${b.authorNationality})` : ""}`);
+    const ol = String(b.originalLanguage || "").toLowerCase();
+    if (ol && ol !== "de" && ol !== "en") t.push(`“Translated from ${LANG_EN[ol] || ol.toUpperCase()} – who reads in the original?”`);
+    if (b.titleEn && b.titleEn !== b.title) t.push(`“In English it would be called ‘${b.titleEn}’ – would you pick it up?”`);
+    if (b.genre) t.push(`“${b.genre} – what’s your favorite kind of book?”`);
+    if (b.editionYear || b.year) {
+      const y = b.editionYear || b.year;
+      t.push(`“How old is this copy?” (gedruckt ${y}${b.year && b.editionYear && String(b.year) !== String(b.editionYear) ? `, zuerst erschienen ${b.year}` : ""} – Jahres-Rad drehen)`);
+    }
+    if (b.newPrice != null) t.push(`“What did it cost new in the store?” (${b.newPriceCurrency === "DM" ? "DM" : "€"} ${b.newPrice.toFixed(2).replace(".", ",")} – Neupreis-Rad)`);
+    t.push("“And what did I pay at the flea market?” (Kaufpreis-Rad)");
+    t.push("“Rate the cover from 1 to 10 in the chat!”");
+    t.push("“Would you read it – yes or no?” (dann Cover ab, Breite messen, Barcode)");
+    if (String(b.comment || "").trim()) t.push(`(Deine Notiz: ${String(b.comment).trim().slice(0, 160)})`);
+    return t;
+  })();
+  // Photo Studio
+  const studioPages = (show) =>
+    run(async () => setSt(await api("/admin/live/studio/pages", { method: "POST", body: { bookId: book.id, show } })));
+  const studioNext = () => run(async () => setSt(await api("/admin/live/studio/restart", { method: "POST" })));
+  const revealStock = (show) =>
+    run(async () => setSt(await api("/admin/live/stock/reveal", { method: "POST", body: { show } })));
+  const stay = () =>
+    run(async () => setSt(await api("/admin/live/result", { method: "POST", body: { bookId: book.id, kind: "stay" } })));
+  const resetLater = () => run(async () => setSt(await api("/admin/live/later", { method: "POST", body: { reset: true } })));
+
+  const setSince = (since) =>
+    run(async () => setSt(await api("/admin/live/queue", { method: "POST", body: { since } })));
+
+  return (
+    <main className="zr-lc">
+      <style>{CSS}</style>
+      {lastKeep ? (
+        <div className="zr-lc__code">
+          Aufs Buch schreiben: <b>{lastKeep.barcode || "?"}</b>
+          <small>{lastKeep.title}</small>
+        </div>
+      ) : null}
+      {book ? null : finBlock}
+      <div className="zr-lc__head">
+        <span>Live-Steuerung</span>
+        <button type="button" className="zr-lc__ghost" onClick={refresh} disabled={busy}>
+          ↻
+        </button>
+      </div>
+
+      <div className="zr-lc__tabs zr-lc__mode">
+        <button type="button" className={studio ? "is-on" : ""} onClick={() => setMode("studio")} disabled={busy}>
+          📸 Photo Studio
+        </button>
+        <button type="button" className={!stock && !studio ? "is-on" : ""} onClick={() => setMode("new")} disabled={busy}>
+          Neue Bücher (Kiste)
+        </button>
+        <button type="button" className={stock ? "is-on" : ""} onClick={() => setMode("stock")} disabled={busy}>
+          Bestand (Barcode)
+        </button>
+      </div>
+
+      {studio ? (
+        <div className="zr-lc__stock">
+          {!book ? (
+            <div className="zr-lc__hint">
+              Warte auf das nächste Foto … Cover mit dem Handy fotografieren und wie gewohnt hochladen – es erscheint
+              hier und in der Live-Ansicht, automatisch zugeschnitten.
+            </div>
+          ) : (
+            <>
+              <div className="zr-lc__meta">
+                <b>{book.title || "(noch ohne Titel)"}</b>
+                {book.author ? ` · ${book.author}` : ""} · {book.pages ?? "?"} Seiten
+              </div>
+              {book.cropState === "working" ? <div className="zr-lc__hint">Schneide zu … (1–2 s)</div> : cropPanel}
+              <div className="zr-lc__row">
+                {st?.studioPagesBookId === book.id ? (
+                  <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => studioPages(false)} disabled={busy}>
+                    Seitenzahl verdecken
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="zr-lc__btn zr-lc__btn--fire"
+                    onClick={() => studioPages(true)}
+                    disabled={busy || book.pages == null}
+                    title={book.pages == null ? "Seitenzahl erst beim Upload erfassen" : undefined}
+                  >
+                    🔢 Seitenzahl aufdecken
+                  </button>
+                )}
+                <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={studioNext} disabled={busy}>
+                  Nächstes Foto
+                </button>
+              </div>
+              {enBlock}
+              {sd ? (
+                <details className="zr-lc__mod">
+                  <summary className="zr-lc__label">✏️ Daten prüfen / ergänzen</summary>
+                  <div className="zr-lc__grid">
+                    <label className="zr-lc__field">
+                      Titel
+                      <input value={sd.title_display} onChange={(e) => sdSet("title_display", e.target.value)} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Autor Vorname
+                      <input value={sd.author_firstname} onChange={(e) => sdSet("author_firstname", e.target.value)} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Autor Nachname
+                      <input value={sd.author_lastname} onChange={(e) => sdSet("author_lastname", e.target.value)} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Verlag
+                      <input value={sd.publisher_name_display} onChange={(e) => sdSet("publisher_name_display", e.target.value)} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Seiten
+                      <input value={sd.pages} inputMode="numeric" onChange={(e) => sdSet("pages", e.target.value.replace(/\D/g, ""))} />
+                    </label>
+                    <label className="zr-lc__field">
+                      Ersterscheinung
+                      <input value={sd.year_first_published} inputMode="numeric" maxLength={4} onChange={(e) => sdSet("year_first_published", e.target.value.replace(/\D/g, ""))} />
+                    </label>
+                  </div>
+                  <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={saveData} disabled={busy}>
+                    Daten speichern
+                  </button>
+                </details>
+              ) : null}
+
+              {sd ? (
+                <div className="zr-lc__mod">
+                  <div className="zr-lc__label">🎰 Verdeckt eingeben & raten lassen</div>
+                  <div className="zr-lc__hint">Die Zuschauer sehen die Werte nicht – nur das Rad.</div>
+                  <div className="zr-lc__field">
+                    Ratezeit – je nach Stimmung im Chat
+                    <div className="zr-lc__tabs" role="group" aria-label="Ratezeit">
+                    {[10, 15, 20, 30].map((sec) => (
+                      <button key={sec} type="button" className={sDur === sec ? "is-on" : undefined} onClick={() => setSDur(sec)}>
+                        {sec} s
+                      </button>
+                    ))}
+                  </div>
+                  </div>
+                  <div className="zr-lc__row">
+                    <label className="zr-lc__field">
+                      Kaufpreis €
+                      <input
+                        value={sd.purchase_price}
+                        inputMode="decimal"
+                        placeholder="0,50"
+                        onChange={(e) => sdSet("purchase_price", e.target.value.replace(/[^\d,.]/g, ""))}
+                      />
+                    </label>
+                    <button type="button" className="zr-lc__btn zr-lc__btn--roul" onClick={() => spinStudio("price")} disabled={busy || !sd.purchase_price}>
+                      Speichern & drehen
+                    </button>
+                  </div>
+                  <div className="zr-lc__row">
+                    <label className="zr-lc__field">
+                      Neupreis
+                      <span style={{ display: "flex", gap: 4 }}>
+                        <input
+                          value={sd.new_price}
+                          inputMode="decimal"
+                          placeholder="9,99"
+                          style={{ minWidth: 0 }}
+                          onChange={(e) => sdSet("new_price", e.target.value.replace(/[^\d,.]/g, ""))}
+                        />
+                        <select value={sd.new_price_currency} onChange={(e) => sdSet("new_price_currency", e.target.value)}>
+                          <option value="EUR">€</option>
+                          <option value="DM">DM</option>
+                        </select>
+                      </span>
+                    </label>
+                    <button type="button" className="zr-lc__btn zr-lc__btn--roul" onClick={() => spinStudio("new")} disabled={busy || !sd.new_price}>
+                      Speichern & drehen
+                    </button>
+                  </div>
+                  <div className="zr-lc__row">
+                    <label className="zr-lc__field">
+                      Jahr gedruckt
+                      <input
+                        value={sd.edition_year}
+                        inputMode="numeric"
+                        maxLength={4}
+                        placeholder="1987"
+                        onChange={(e) => sdSet("edition_year", e.target.value.replace(/\D/g, ""))}
+                      />
+                    </label>
+                    <button type="button" className="zr-lc__btn zr-lc__btn--roul" onClick={() => spinStudio("year")} disabled={busy || sd.edition_year.length !== 4}>
+                      Speichern & drehen
+                    </button>
+                  </div>
+                  {studioRoulOn ? (
+                    <div className="zr-lc__row">
+                      <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={stopRoulette} disabled={busy}>
+                        Rad ausblenden
+                      </button>
+                    </div>
+                  ) : null}
+                  <div className="zr-lc__row">
+                    <label className="zr-lc__field">
+                      Wer hatte recht? (optional)
+                      <input value={winner} maxLength={40} placeholder="z. B. Anna" onChange={(e) => setWinner(e.target.value)} />
+                    </label>
+                    <button type="button" className="zr-lc__btn zr-lc__btn--fire" onClick={celebrate} disabled={busy}>
+                      🎆 Richtig geraten!
+                    </button>
+                  </div>
+                  {sdMsg ? <div className="zr-lc__hint">{sdMsg}</div> : null}
+                </div>
+              ) : sdMsg ? (
+                <div className="zr-lc__err">{sdMsg}</div>
+              ) : null}
+
+              {prophecyBlock}
+
+              {keepBlock}
+              {finBlock}
+              {trashBlock}
+
+              {moderation.length ? (
+                <div className="zr-lc__mod">
+                  <div className="zr-lc__label">🎙 Moderation (English)</div>
+                  <ul>
+                    {moderation.map((m) => (
+                      <li key={m}>{m}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              <div className="zr-lc__hint">
+                Ein neues Upload erscheint automatisch. Danach wie gewohnt im Register-Menü ergänzen („Speichern fürs Live“).
+              </div>
+            </>
+          )}
+        </div>
+      ) : stock ? (
+        <div className="zr-lc__stock">
+          <div className="zr-lc__row">
+            <label className="zr-lc__field">
+              Barcode vom Seitenbündel
+              <input
+                value={code}
+                placeholder="z. B. gk217"
+                autoCapitalize="none"
+                autoCorrect="off"
+                maxLength={32}
+                onChange={(e) => setCode(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && code.trim()) loadStock();
+                }}
+              />
+            </label>
+            <button type="button" className="zr-lc__btn zr-lc__btn--read" onClick={loadStock} disabled={busy || !code.trim()}>
+              Laden
+            </button>
+          </div>
+          {loadMsg ? <div className="zr-lc__hint">{loadMsg}</div> : null}
+          {book ? cropPanel : null}
           {book ? (
             st?.stockRevealed ? (
               <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => revealStock(false)} disabled={busy}>
@@ -443,7 +1116,7 @@ export default function LiveControlPage() {
       </div>
       )}
 
-      {book ? (
+      {book && !studio ? (
         <>
           <div className="zr-lc__book">
             <img src={book.cover} alt="" />
@@ -451,7 +1124,7 @@ export default function LiveControlPage() {
               <div className="zr-lc__pages">{book.pages ?? "?"} Seiten</div>
               <div className="zr-lc__title">{book.title || "Ohne Titel"}</div>
               <div className="zr-lc__author">{book.author || "—"}</div>
-              {book.titleEn ? <div className="zr-lc__meta">EN: {book.titleEn}</div> : null}
+              {enBlock}
               {stock && book.barcode ? <div className="zr-lc__meta">Barcode {book.barcode}</div> : null}
               <div className="zr-lc__meta">
                 {[
@@ -492,7 +1165,9 @@ export default function LiveControlPage() {
             <div className="zr-lc__roulHead">🎰 Roulette</div>
             <div className="zr-lc__tabs" role="tablist">
               {[
-                ["price", "Preis"],
+                ["price", "Kaufpreis"],
+                ["new", "Neupreis"],
+                ["used", "Online"],
                 ["year", "Jahr"],
               ].map(([k, label]) => (
                 <button
@@ -508,7 +1183,19 @@ export default function LiveControlPage() {
               ))}
             </div>
             <div className="zr-lc__row">
-              {rKind === "year" ? (
+              {rKind === "new" || rKind === "used" ? (
+                <div className="zr-lc__field">
+                  {rKind === "new"
+                    ? newP != null
+                      ? `Neupreis ${newCur === "DM" ? dm(newP) : euro(newP)}${book.newPriceSource === "dnb" ? " (DNB)" : book.newPriceSource === "research" ? " (recherchiert)" : ""}`
+                      : "Kein Neupreis erfasst"
+                    : usedOk
+                    ? `Online gebraucht ~${euro(usedP)} (${book.usedCount} Angebote eBay.de)`
+                    : book?.usedCount != null
+                    ? `Zu wenige Online-Angebote (${book.usedCount})`
+                    : "Noch kein Online-Preis abgefragt"}
+                </div>
+              ) : rKind === "year" ? (
                 <label className="zr-lc__field">
                   Ausgabe von (gedruckt)
                   <input value={rYear} inputMode="numeric" maxLength={4} placeholder="1981" onChange={(e) => setRYear(e.target.value.replace(/\D/g, ""))} />
@@ -519,20 +1206,22 @@ export default function LiveControlPage() {
                     Preis €
                     <input value={rPrice} inputMode="decimal" placeholder="0,50" onChange={(e) => setRPrice(e.target.value)} />
                   </label>
-                  <label className="zr-lc__field">
-                    Buchtyp
-                    <select value={rType} onChange={(e) => setRType(e.target.value)}>
-                      {Object.keys(ROULETTE_TYPES).map((k) => (
-                        <option key={k}>{k}</option>
-                      ))}
-                    </select>
-                  </label>
+
                 </>
               )}
-              <label className="zr-lc__field">
-                Ratezeit {rDur} s
-                <input type="range" min="5" max="45" value={rDur} onChange={(e) => setRDur(+e.target.value)} />
-              </label>
+              <div className="zr-lc__field">
+                Ratezeit
+                <div className="zr-lc__tabs" role="group" aria-label="Ratezeit">
+                    {[10, 15, 20, 30].map((sec) => (
+                      <button key={sec} type="button" className={rDur === sec ? "is-on" : undefined} onClick={() => setRDur(sec)}>
+                        {sec} s
+                      </button>
+                    ))}
+                  </div>
+              </div>
+              <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setMix((m) => m + 1)} disabled={busy}>
+                🎲 Neu mischen
+              </button>
             </div>
             <div className="zr-lc__chips">
               {wheel.segs.map((s, i) => (
@@ -542,7 +1231,19 @@ export default function LiveControlPage() {
               ))}
             </div>
             {rKind === "price" && book.purchasePrice == null && rPriceN == null ? (
-              <div className="zr-lc__hint">Kein Preis erfasst – hier eingeben oder in der Kiste speichern.</div>
+              <div className="zr-lc__hint">
+                {book.purchasePriceUnknown
+                  ? "Kaufpreis unbekannt – dieses Spiel lieber auslassen (Neupreis, Online oder Jahr nehmen)."
+                  : "Kein Preis erfasst – hier eingeben oder in der Kiste speichern."}
+              </div>
+            ) : null}
+            {rKind !== "year" && (compare.new || compare.used || compare.paid) ? (
+              <div className="zr-lc__hint">
+                Nach dem Stopp eingeblendet:{" "}
+                {[compare.new && `New ${compare.new}`, compare.used && `Online used ${compare.used}`, compare.paid && `Paid ${compare.paid}`]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </div>
             ) : null}
             {rKind === "year" && wheel.target < 0 ? (
               <div className="zr-lc__hint">Kein Jahr erfasst – hier eingeben oder über „Bearbeiten“ ergänzen.</div>
@@ -599,47 +1300,10 @@ export default function LiveControlPage() {
                 ✔ Bleibt im Lesestapel
               </button>
             ) : (
-            <div className="zr-lc__good">
-              <b>✔ Behalten:</b> Cover ab, Seitenbündel messen ({book.pages ?? "?"} Seiten), Breite eintippen.
-              <div className="zr-lc__row">
-                <label className="zr-lc__field">
-                  Breite cm
-                  <input
-                    value={width}
-                    inputMode="decimal"
-                    placeholder="z. B. 2,4"
-                    maxLength={5}
-                    onChange={(e) => setWidth(String(e.target.value || "").replace(/[^\d,.]/g, ""))}
-                  />
-                </label>
-                <div className="zr-lc__prev">
-                  {widthN == null ? "" : !preview ? "Prüfe …" : preview.err ? <span className="zr-lc__err">{preview.err}</span> : (
-                    <>
-                      Barcode wird <b>{preview.candidate}</b>
-                    </>
-                  )}
-                </div>
-              </div>
-              {confirmKeep ? (
-                <div className="zr-lc__row">
-                  <button type="button" className="zr-lc__btn zr-lc__btn--keep" onClick={keep} disabled={busy || !preview?.candidate}>
-                    Ja, Barcode vergeben
-                  </button>
-                  <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={() => setConfirmKeep(false)} disabled={busy}>
-                    Abbrechen
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="zr-lc__btn zr-lc__btn--keep"
-                  onClick={() => setConfirmKeep(true)}
-                  disabled={busy || !preview?.candidate}
-                >
-                  ✔ Behalten → Barcode
-                </button>
-              )}
-            </div>
+              <>
+                {keepBlock}
+                {finBlock}
+              </>
             )}
 
             {confirmTrash ? (
@@ -668,7 +1332,7 @@ export default function LiveControlPage() {
             ) : null}
           </div>
         </>
-      ) : (
+      ) : studio ? null : (
         <div className="zr-lc__empty">
           {stock
             ? "Kein Bündel geladen – Barcode oben eintippen. Im Live steht „Grab a bundle“."
@@ -676,7 +1340,7 @@ export default function LiveControlPage() {
         </div>
       )}
 
-      <details className="zr-lc__settings">
+      <details className="zr-lc__settings" hidden={studio}>
         <summary>Warteschlange: ab welchem Upload-Tag?</summary>
         <div className="zr-lc__row">
           <input
@@ -711,6 +1375,7 @@ export default function LiveControlPage() {
       </details>
 
       {msg ? <div className="zr-lc__msg">{msg}</div> : null}
+      <LiveNavRow compact style={{ marginTop: 24, paddingTop: 12, borderTop: "1px solid #ddd" }} />
     </main>
   );
 }
@@ -758,6 +1423,8 @@ const CSS = `
 .zr-lc__cropImg { width: 42%; max-width: 180px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.2); background: #fff; }
 .zr-lc__cropBtns { flex: 1; display: grid; gap: 8px; }
 .zr-lc__cropBtns .zr-lc__btn { margin-top: 0; }
+.zr-lc__mod { background: #fff; border: 1px solid #d8dfee; border-radius: 10px; padding: 8px 10px; }
+.zr-lc__mod ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 5px; font-size: 14px; line-height: 1.35; }
 .zr-lc__stock { padding: 12px; border: 2px solid #2f6fd9; border-radius: 12px; background: #f2f6ff; margin-bottom: 14px; display: grid; gap: 8px; }
 .zr-lc__btn--read { background: #2f6fd9; flex: 1 1 140px; }
 .zr-lc__btn--keep { background: #1f8a4c; margin-top: 10px; width: 100%; }
@@ -770,6 +1437,15 @@ const CSS = `
 .zr-lc__code { position: sticky; top: 0; z-index: 3; background: #1f8a4c; color: #fff; padding: 10px 14px; border-radius: 12px; margin-bottom: 10px; font-size: 16px; }
 .zr-lc__code b { font-size: 30px; letter-spacing: .04em; margin-left: 6px; }
 .zr-lc__code small { display: block; opacity: .85; }
+.zr-lc__ai { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #bbb; }
+.zr-lc__aiVerdict { font-size: 20px; font-weight: 800; margin: 4px 0; }
+.zr-lc__aiWhy { margin: 4px 0 8px 18px; padding: 0; }
+.zr-lc__fin { background: #eaf6ee; border: 2px solid #1f8a4c; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+.zr-lc__en { margin: 8px 0; }
+.zr-lc__enShow { display: block; width: 100%; text-align: left; font: inherit; font-weight: 700; font-size: 17px; padding: 10px 12px; border-radius: 10px; border: 1px dashed #888; background: #fff; cursor: pointer; }
+.zr-lc__enShow span { opacity: .6; font-weight: 400; margin-left: 6px; }
+.zr-lc__enInput { width: 100%; box-sizing: border-box; font: inherit; font-size: 17px; padding: 10px 12px; border-radius: 10px; border: 2px solid #2b6cb0; margin-bottom: 6px; }
+.zr-lc__fin select { font: inherit; padding: 8px; border-radius: 8px; border: 1px solid #bbb; }
 .zr-lc__btn--fire { background: #e9b949; color: #17161b; flex: 1 1 160px; align-self: end; }
 .zr-lc__empty { color: #666; padding: 30px 0; text-align: center; }
 .zr-lc__settings { margin-top: 22px; color: #555; }

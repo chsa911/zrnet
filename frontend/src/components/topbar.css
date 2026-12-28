@@ -109,6 +109,10 @@
 .zr-more__menu a:hover{
   background: rgba(0,0,0,0.04);
 }
+.zr-livemenu__group{ font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: rgba(0,0,0,0.45); padding: 6px 10px 2px; }
+.zr-livemenu__soon{ padding: 8px 10px; font-weight: 600; font-size: 16px; color: rgba(0,0,0,0.35); }
+.zr-livemenu__soon small{ font-size: 11px; border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; margin-left: 4px; }
+.zr-livemenu .zr-more__menu{ min-width: 280px; }
 .zr-more__menu hr{
   width: 100%;
   height: 0;

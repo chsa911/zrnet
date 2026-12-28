@@ -142,4 +142,38 @@ function afterWriteMiddleware(req, res, next) {
   return next();
 }
 
-module.exports = { translateMissing, afterWriteMiddleware };
+// Live-Ansicht (Englisch): einzelne Texte sofort übersetzen – Titel, Untertitel, Geschichte.
+// Ergebnis im Speicher zwischengespeichert, damit das Polling DeepL nicht wiederholt anfragt.
+const cache = new Map(); // text -> { text, lang }
+async function toEnglish(text, { timeoutMs = 4000 } = {}) {
+  const src = String(text || "").trim();
+  if (!src || !KEY()) return null;
+  if (cache.has(src)) return cache.get(src);
+  try {
+    const res = await Promise.race([
+      deeplTranslate([src]),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), timeoutMs)),
+    ]);
+    const t = res?.[0];
+    if (!t?.text) return null;
+    const out = { text: t.text.trim(), lang: t.lang };
+    if (cache.size > 1000) cache.delete(cache.keys().next().value);
+    cache.set(src, out);
+    return out;
+  } catch (e) {
+    console.error("[titleTranslate] live", e?.message || e);
+    return null;
+  }
+}
+
+/** Englischen Titel eines Buchs sofort holen und (automatisch markiert) speichern. */
+async function titleForLive(pool, id, title) {
+  const t = await toEnglish(title);
+  if (!t) return null;
+  const english = t.lang === "EN";
+  const out = { title: english ? String(title).trim() : t.text, kind: english ? "original" : "free" };
+  save(pool, id, out.title, out.kind, `${AUTO}${String(title).trim()}`).catch(() => {});
+  return out;
+}
+
+module.exports = { translateMissing, afterWriteMiddleware, toEnglish, titleForLive };
