@@ -832,7 +832,7 @@ export default function LiveControlPage() {
       if (sd.publisher_id) out.publisher_id = sd.publisher_id;
     }
     if (sd.pages.trim()) out.pages = Number(sd.pages);
-    if (sd.year_first_published.trim()) out.year_first_published = Number(sd.year_first_published);
+    // Ersterscheinung wird im Live nicht erfasst – im Buch steht meist nur das Druckjahr der Ausgabe
     const paid = parseEuro(sd.purchase_price);
     if (paid != null) out.purchase_price = paid;
     const np = parseEuro(sd.new_price);
@@ -1115,10 +1115,6 @@ export default function LiveControlPage() {
                       Seiten
                       <input value={sd.pages} inputMode="numeric" onChange={(e) => sdSet("pages", e.target.value.replace(/\D/g, ""))} />
                     </label>
-                    <label className="zr-lc__field">
-                      Ersterscheinung (erstes Erscheinen des Werks)
-                      <input value={sd.year_first_published} inputMode="numeric" maxLength={4} onChange={(e) => sdSet("year_first_published", e.target.value.replace(/\D/g, ""))} />
-                    </label>
                   </div>
                   <button type="button" className="zr-lc__btn zr-lc__btn--plain" onClick={saveData} disabled={busy}>
                     Daten speichern
@@ -1177,12 +1173,12 @@ export default function LiveControlPage() {
                   </div>
                   <div className="zr-lc__row">
                     <label className="zr-lc__field">
-                      Jahr gedruckt (diese Ausgabe, Rückseite/Impressum)
+                      Jahr gedruckt (steht im Buch, Impressum)
                       <input
                         value={sd.edition_year}
                         inputMode="numeric"
                         maxLength={4}
-                        placeholder={sd.year_first_published ? `Ersterscheinung war ${sd.year_first_published}` : "z. B. 1987"}
+                        placeholder="z. B. 1987"
                         onChange={(e) => sdSet("edition_year", e.target.value.replace(/\D/g, ""))}
                       />
                     </label>
