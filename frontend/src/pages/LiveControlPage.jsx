@@ -803,7 +803,9 @@ export default function LiveControlPage() {
           purchase_price_unknown: !!b.purchase_price_unknown,
           new_price: money(b.new_price),
           new_price_currency: b.new_price_currency || "EUR",
-          edition_year: b.edition_year ? String(b.edition_year) : b.year_first_published ? String(b.year_first_published) : "",
+          // Druckjahr nur, wenn wirklich erfasst – nie aus der Ersterscheinung vorbelegen,
+          // sonst würde beim Barcode/Müll die Ersterscheinung als Druckjahr gespeichert
+          edition_year: b.edition_year ? String(b.edition_year) : "",
           year_first_published: b.year_first_published ? String(b.year_first_published) : "",
         });
       })
@@ -1114,7 +1116,7 @@ export default function LiveControlPage() {
                       <input value={sd.pages} inputMode="numeric" onChange={(e) => sdSet("pages", e.target.value.replace(/\D/g, ""))} />
                     </label>
                     <label className="zr-lc__field">
-                      Ersterscheinung
+                      Ersterscheinung (erstes Erscheinen des Werks)
                       <input value={sd.year_first_published} inputMode="numeric" maxLength={4} onChange={(e) => sdSet("year_first_published", e.target.value.replace(/\D/g, ""))} />
                     </label>
                   </div>
@@ -1175,12 +1177,12 @@ export default function LiveControlPage() {
                   </div>
                   <div className="zr-lc__row">
                     <label className="zr-lc__field">
-                      Jahr gedruckt
+                      Jahr gedruckt (diese Ausgabe, Rückseite/Impressum)
                       <input
                         value={sd.edition_year}
                         inputMode="numeric"
                         maxLength={4}
-                        placeholder="1987"
+                        placeholder={sd.year_first_published ? `Ersterscheinung war ${sd.year_first_published}` : "z. B. 1987"}
                         onChange={(e) => sdSet("edition_year", e.target.value.replace(/\D/g, ""))}
                       />
                     </label>
